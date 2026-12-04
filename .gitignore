@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build outputs & local state
+*.exe
+*.pdb
+*.task
+calibration.json
+
+# IDE / OS noise
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
