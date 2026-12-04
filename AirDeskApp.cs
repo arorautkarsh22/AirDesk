@@ -11,7 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace AutoScrollerApp
+namespace AirDeskApp
 {
     internal static class Program
     {
@@ -24,13 +24,13 @@ namespace AutoScrollerApp
             SetProcessDPIAware();
 
             bool createdNew;
-            using (var mutex = new Mutex(true, "Local\\AutoScrollerTrayAppMutex", out createdNew))
+            using (var mutex = new Mutex(true, "Local\\AirDeskTrayAppMutex", out createdNew))
             {
                 if (!createdNew)
                 {
                     MessageBox.Show(
-                        "AutoScroller is already running (check your taskbar or system tray).",
-                        "AutoScroller",
+                        "AirDesk is already running (check your taskbar or system tray).",
+                        "AirDesk",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information
                     );
@@ -186,7 +186,7 @@ namespace AutoScrollerApp
             _pausedIcon = CreateEyeIcon(Color.FromArgb(241, 196, 15));
             _stoppedIcon = CreateEyeIcon(Color.FromArgb(149, 165, 166));
 
-            Text = "AutoScroller Control Center";
+            Text = "AirDesk Control Center";
             Icon = _activeIcon;
             Size = new Size(1120, 780);
             MinimumSize = new Size(1060, 680);
@@ -196,7 +196,7 @@ namespace AutoScrollerApp
             Font = new Font("Segoe UI", 9.5f);
 
             // System tray setup
-            _trayStatusItem = new ToolStripMenuItem("AutoScroller: Starting...") { Enabled = false };
+            _trayStatusItem = new ToolStripMenuItem("AirDesk: Starting...") { Enabled = false };
             _trayPauseItem = new ToolStripMenuItem("Pause Eye Scroll (Ctrl+Alt+P)", null, (s, e) => SendCommand("toggle_pause"));
             _trayPreviewItem = new ToolStripMenuItem("Show Camera Preview (Ctrl+Alt+V)", null, (s, e) => SendCommand("toggle_preview"));
             _trayHandModeItem = new ToolStripMenuItem("Hand Mode: Cursor (Ctrl+Alt+M)", null, (s, e) => SendCommand("toggle_hand_mode"));
@@ -227,7 +227,7 @@ namespace AutoScrollerApp
             _trayIcon = new NotifyIcon
             {
                 Icon = _pausedIcon,
-                Text = "AutoScroller (Starting...)",
+                Text = "AirDesk (Starting...)",
                 ContextMenuStrip = menu,
                 Visible = true
             };
@@ -262,7 +262,7 @@ namespace AutoScrollerApp
 
             var lblTitle = new Label
             {
-                Text = "AutoScroller Control Center",
+                Text = "AirDesk Control Center",
                 Font = new Font("Segoe UI", 13f, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
@@ -730,7 +730,7 @@ namespace AutoScrollerApp
                 string dir = roots[i];
                 for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(dir); depth++)
                 {
-                    string candidate = Path.Combine(dir, "autoscroll.py");
+                    string candidate = Path.Combine(dir, "airdesk.py");
                     if (File.Exists(candidate))
                         return candidate;
                     DirectoryInfo parent = Directory.GetParent(dir);
@@ -742,7 +742,7 @@ namespace AutoScrollerApp
 
         private static string ResolvePythonExe(string scriptDir)
         {
-            string envPython = Environment.GetEnvironmentVariable("AUTOSCROLLER_PYTHON");
+            string envPython = Environment.GetEnvironmentVariable("AIRDESK_PYTHON");
             if (!string.IsNullOrEmpty(envPython) && File.Exists(envPython))
                 return envPython;
 
@@ -805,10 +805,10 @@ namespace AutoScrollerApp
             if (scriptPath == null)
             {
                 UpdateStatus("MISSING SCRIPT");
-                AppendConsole("ERROR: Could not find autoscroll.py next to AutoScroller.exe or in current directory.", Color.FromArgb(248, 113, 113));
+                AppendConsole("ERROR: Could not find airdesk.py next to AirDesk.exe or in current directory.", Color.FromArgb(248, 113, 113));
                 MessageBox.Show(
-                    "Could not find autoscroll.py next to AutoScroller.exe or in the working directory.",
-                    "AutoScroller",
+                    "Could not find airdesk.py next to AirDesk.exe or in the working directory.",
+                    "AirDesk",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
@@ -867,8 +867,8 @@ namespace AutoScrollerApp
                 UpdateStatus("STOPPED");
                 AppendConsole("[ERR] Failed to start engine: " + ex.Message, Color.FromArgb(248, 113, 113));
                 MessageBox.Show(
-                    "Failed to start AutoScroller engine:\n" + ex.Message,
-                    "AutoScroller",
+                    "Failed to start AirDesk engine:\n" + ex.Message,
+                    "AirDesk",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error
                 );
@@ -1061,7 +1061,7 @@ namespace AutoScrollerApp
         {
             _currentState = state;
             _isPaused = state == "PAUSED";
-            _trayStatusItem.Text = "AutoScroller: " + state;
+            _trayStatusItem.Text = "AirDesk: " + state;
             _trayPauseItem.Text = _isPaused ? "Resume Eye Scroll (Ctrl+Alt+P)" : "Pause Eye Scroll (Ctrl+Alt+P)";
 
             if (state == "ACTIVE")
@@ -1090,7 +1090,7 @@ namespace AutoScrollerApp
                 _btnTopPause.BackColor = _isPaused ? Color.FromArgb(180, 83, 9) : Color.FromArgb(51, 65, 85);
             }
 
-            string tip = "AutoScroller - " + state;
+            string tip = "AirDesk - " + state;
             _trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         }
 
@@ -1175,7 +1175,7 @@ namespace AutoScrollerApp
                 _minimizedTipShown = true;
                 _trayIcon.ShowBalloonTip(
                     2500,
-                    "AutoScroller Running",
+                    "AirDesk Running",
                     "Double-click the tray icon anytime to reopen the Control Center & Console.",
                     ToolTipIcon.Info
                 );
@@ -1203,7 +1203,7 @@ namespace AutoScrollerApp
         private static string GetStartupShortcutPath()
         {
             string startupDir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-            return Path.Combine(startupDir, "AutoScroller.lnk");
+            return Path.Combine(startupDir, "AirDesk.lnk");
         }
 
         private void OnToggleStartup(object sender, EventArgs e)
@@ -1229,7 +1229,7 @@ namespace AutoScrollerApp
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Could not update Startup shortcut:\n" + ex.Message, "AutoScroller");
+                MessageBox.Show("Could not update Startup shortcut:\n" + ex.Message, "AirDesk");
             }
         }
 
@@ -1256,7 +1256,7 @@ namespace AutoScrollerApp
                 shortcut,
                 new object[] { Path.GetDirectoryName(targetPath) }
             );
-            shortcutType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "AutoScroller Control Center" });
+            shortcutType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "AirDesk Control Center" });
             shortcutType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
         }
 

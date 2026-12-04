@@ -1,6 +1,6 @@
-# AutoScroller — Hands-Free Eye Gaze & Gesture Controller
+# AirDesk — Hands-Free Eye Gaze & Gesture Controller
 
-A lightweight, low-latency Windows desktop utility for **eye-gaze vertical scrolling**, **180-degree index-finger joystick cursor control**, **two-hand left/right clicking**, and an **open-palm `Alt+Tab` dial** — bundled with a native dark-mode **WinForms Control Center GUI + live Console & System Tray wrapper** (`AutoScroller.exe`).
+A lightweight, low-latency Windows desktop utility for **eye-gaze vertical scrolling**, **180-degree index-finger joystick cursor control**, **two-hand left/right clicking**, and an **open-palm `Alt+Tab` dial** — bundled with a native dark-mode **WinForms Control Center GUI + live Console & System Tray wrapper** (`AirDesk.exe`).
 
 All computer-vision inference runs **100% locally** on your webcam feed using MediaPipe Tasks (`FaceLandmarker` & `HandLandmarker`) and OpenCV, with direct Win32 `ctypes` mouse/keyboard injection and global hotkeys.
 
@@ -41,7 +41,7 @@ All computer-vision inference runs **100% locally** on your webcam feed using Me
   - Rotate palm clockwise/counter-clockwise (`±14°` deadzone, `15°` per window step, `4°` hysteresis) to pick a window; close your hand or lower it out of frame for `0.28s` to release `Alt` and switch.
 - **Unintentional Face & Head Touch Guard (`FACE_IGNORE`)**
   - Ignores hands resting on the chin/cheek or scratching the face/head/scalp so natural posture habits do not trigger false clicks, cursor jumps, or `Alt+Tab`.
-- **Desktop Control Center GUI (`AutoScrollerApp.cs` → `AutoScroller.exe`)**
+- **Desktop Control Center GUI (`AirDeskApp.cs` → `AirDesk.exe`)**
   - Real-time Eye Scroll telemetry & signed gaze gauge, Hand Gesture lock status, `Alt+Tab` dial readout, FPS counter, calibration buttons, and Startup toggle.
   - Embedded color-coded **Engine Console (`stdout + stderr`)** with command input, log copy/clear, and raw telemetry toggle.
   - Minimizes cleanly to the **Windows System Tray** (`NotifyIcon`) when closed.
@@ -83,18 +83,18 @@ All computer-vision inference runs **100% locally** on your webcam feed using Me
 ## Project Architecture
 
 ```text
-Auto-Scroller/
-├── autoscroll.py         # Core CV engine (MediaPipe Tasks, OpenCV capture, filters, Win32 input)
-├── AutoScrollerApp.cs    # .NET WinForms Control Center GUI, System Tray icon, & Live Console
-├── build.ps1             # Compiles AutoScrollerApp.cs -> AutoScroller.exe via .NET Framework csc.exe
+AirDesk/
+├── airdesk.py         # Core CV engine (MediaPipe Tasks, OpenCV capture, filters, Win32 input)
+├── AirDeskApp.cs    # .NET WinForms Control Center GUI, System Tray icon, & Live Console
+├── build.ps1             # Compiles AirDeskApp.cs -> AirDesk.exe via .NET Framework csc.exe
 ├── requirements.txt      # Python dependencies (opencv-python, mediapipe, numpy)
 └── .gitignore            # Excludes built binaries, venvs, local calibration.json, and .task models
 ```
 
 **Communication Bridge (`--background --control-stdin`):**
-`AutoScroller.exe` launches `python -u autoscroll.py --background --control-stdin` with redirected `stdin/stdout/stderr`:
-- `AutoScrollerApp.cs` sends line-delimited commands (`toggle_pause`, `toggle_preview`, `toggle_hand_mode`, `toggle_invert`, `auto_calibrate`, `calibrate_center`, `calibrate_top`, `calibrate_bottom`, `zero_finger`, `reset_hands`, `widen_dead_zone`, `narrow_dead_zone`, `quit`).
-- `autoscroll.py` emits throttled (`~8 Hz`) structured `TELEMETRY:` updates for the live dashboard alongside human-readable events rendered in the GUI console.
+`AirDesk.exe` launches `python -u airdesk.py --background --control-stdin` with redirected `stdin/stdout/stderr`:
+- `AirDeskApp.cs` sends line-delimited commands (`toggle_pause`, `toggle_preview`, `toggle_hand_mode`, `toggle_invert`, `auto_calibrate`, `calibrate_center`, `calibrate_top`, `calibrate_bottom`, `zero_finger`, `reset_hands`, `widen_dead_zone`, `narrow_dead_zone`, `quit`).
+- `airdesk.py` emits throttled (`~8 Hz`) structured `TELEMETRY:` updates for the live dashboard alongside human-readable events rendered in the GUI console.
 
 ---
 
@@ -120,7 +120,7 @@ Auto-Scroller/
   - `opencv-python >= 4.10.0` (tested with `4.12.0.88`)
   - `mediapipe >= 0.10.14` (tested with `1.2.3`)
   - `numpy >= 1.26.0` (tested with `2.5.5`)
-- **.NET Framework 4.x (`csc.exe`):** Pre-installed on Windows (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) — no Visual Studio installation required to build `AutoScroller.exe`.
+- **.NET Framework 4.x (`csc.exe`):** Pre-installed on Windows (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) — no Visual Studio installation required to build `AirDesk.exe`.
 
 ---
 
@@ -129,8 +129,8 @@ Auto-Scroller/
 ### 1. Clone the Repository
 
 ```powershell
-git clone https://github.com/arorautkarsh22/Auto-Scroller.git
-cd Auto-Scroller
+git clone https://github.com/arorautkarsh22/AirDesk.git
+cd AirDesk
 ```
 
 ### 2. Create a Python Virtual Environment & Install Dependencies
@@ -142,19 +142,19 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-*(Note: `AutoScroller.exe` automatically checks `AUTOSCROLLER_PYTHON`, then `.venv\Scripts\python.exe` / `venv\Scripts\python.exe`, and finally your system `PATH`.)*
+*(Note: `AirDesk.exe` automatically checks `AIRDESK_PYTHON`, then `.venv\Scripts\python.exe` / `venv\Scripts\python.exe`, and finally your system `PATH`.)*
 
-### 3. Build the Desktop GUI Application (`AutoScroller.exe`)
+### 3. Build the Desktop GUI Application (`AirDesk.exe`)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This compiles `AutoScrollerApp.cs` into `AutoScroller.exe` using the built-in Windows `.NET Framework 4.x` C# compiler (`csc.exe`).
+This compiles `AirDeskApp.cs` into `AirDesk.exe` using the built-in Windows `.NET Framework 4.x` C# compiler (`csc.exe`).
 
 ### 4. First Launch (Automatic Model Download)
 
-Run `.\AutoScroller.exe` (or `python autoscroll.py` directly).
+Run `.\AirDesk.exe` (or `python airdesk.py` directly).
 On first startup, `ensure_model()` automatically downloads the official MediaPipe float16 task bundles (~`11.5 MB` total) into the project folder if missing:
 - `face_landmarker.task` (~`3.76 MB`)
 - `hand_landmarker.task` (~`7.82 MB`)
@@ -165,8 +165,8 @@ On first startup, `ensure_model()` automatically downloads the official MediaPip
 
 ### Option A: Desktop Control Center + System Tray (Recommended)
 
-Launch `AutoScroller.exe`:
-- Opens the **AutoScroller Control Center** showing live gaze telemetry, detected hand poses (`CURSOR`, `LEFT_CLICK`, `RIGHT_CLICK`, `PALM`, `FACE_IGNORE`), calibration buttons, and the embedded **Engine Console**.
+Launch `AirDesk.exe`:
+- Opens the **AirDesk Control Center** showing live gaze telemetry, detected hand poses (`CURSOR`, `LEFT_CLICK`, `RIGHT_CLICK`, `PALM`, `FACE_IGNORE`), calibration buttons, and the embedded **Engine Console**.
 - Click **`Camera Preview`** (or press `Ctrl+Alt+V`) at any time to view live landmarks, eye gauge, and finger skeleton overlays.
 - Clicking the window **`X`** minimizes to the system tray; double-click the tray icon to bring the dashboard back, or click **`Exit App`** to stop cleanly.
 
@@ -174,10 +174,10 @@ Launch `AutoScroller.exe`:
 
 ```powershell
 # Interactive mode with OpenCV camera preview window
-python autoscroll.py
+python airdesk.py
 
 # Headless background mode controlled via global hotkeys
-python autoscroll.py --background
+python airdesk.py --background
 ```
 
 ---
@@ -190,7 +190,7 @@ Measured directly on the reference test machine:
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
 | **Python Engine RAM (`python.exe`)** | **~524.2 MB** Working Set | Includes OpenCV, LiteRT/XNNPACK CPU runtime, and both loaded models |
-| **GUI Wrapper RAM (`AutoScroller.exe`)** | **~44.8 MB** Working Set | Lightweight WinForms process with live `RichTextBox` console (capped at 1,500 lines) |
+| **GUI Wrapper RAM (`AirDesk.exe`)** | **~44.8 MB** Working Set | Lightweight WinForms process with live `RichTextBox` console (capped at 1,500 lines) |
 | **Idle-Polling CPU Utilization** | **~5.4%** total system CPU | Lowered automatically via `6.0 FPS` idle sleep + strided hand polling |
 | **OS Scheduling Priority** | `BELOW_NORMAL_PRIORITY_CLASS` | Applied via Win32 `OpenProcess` / `SetPriorityClass` so foreground apps never stutter |
 
@@ -229,7 +229,7 @@ Measured across `90` video frames (`warmup = 5`, `num_faces = 1`, `num_hands = 2
 - **Cursor drifts when holding index finger still:**
   Hold your index finger steady at a comfortable 180° angle and press `Ctrl+Alt+Z` (or click **`Re-Zero 180° Finger`**) to re-capture your neutral angle.
 - **Want to verify why a gesture did or didn't fire:**
-  Watch **`Detected Hands`** and the **`Engine Console`** in `AutoScroller.exe` (states shown live: `CURSOR`, `LEFT_CLICK`, `RIGHT_CLICK`, `PALM`, `IDLE`, `FACE_IGNORE`), or toggle **`Camera Preview`** (`Ctrl+Alt+V`).
+  Watch **`Detected Hands`** and the **`Engine Console`** in `AirDesk.exe` (states shown live: `CURSOR`, `LEFT_CLICK`, `RIGHT_CLICK`, `PALM`, `IDLE`, `FACE_IGNORE`), or toggle **`Camera Preview`** (`Ctrl+Alt+V`).
 
 ---
 

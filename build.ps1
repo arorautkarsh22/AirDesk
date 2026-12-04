@@ -14,9 +14,9 @@ if (-not $csc) {
     throw "Could not locate .NET Framework 4.x csc.exe."
 }
 
-Write-Host "Building AutoScroller.exe using $csc..."
-& $csc /nologo /target:winexe /optimize+ /out:AutoScroller.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll AutoScrollerApp.cs
+Write-Host "Building AirDesk.exe using $csc..."
+& $csc /nologo /target:winexe /optimize+ /out:AirDesk.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll AirDeskApp.cs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
-Write-Host "Built AutoScroller.exe successfully."
+Write-Host "Built AirDesk.exe successfully."

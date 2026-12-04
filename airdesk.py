@@ -27,7 +27,7 @@ HAND_MODEL_URL = (
     "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 )
 
-WINDOW_NAME = "Gaze Scroll Prototype"
+WINDOW_NAME = "AirDesk Camera Preview"
 
 # Landmark indices per eye: (outer_corner, inner_corner, upper_lid, lower_lid, iris_center)
 EYE_LANDMARKS = (
