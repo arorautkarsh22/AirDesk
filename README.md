@@ -211,9 +211,9 @@ Measured directly on the reference test machine:
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| **Python Engine RAM (`python.exe`)** | **~471.9 MB** Working Set | Includes OpenCV, LiteRT/XNNPACK CPU runtime (`num_hands = 1`), `SessionRecorder`, and both loaded models |
-| **GUI Wrapper RAM (`AirDesk.exe`)** | **~55.8 MB** Working Set | Lightweight WinForms process with live `RichTextBox` console (capped at 1,500 lines) |
-| **CPU Utilization (`python.exe`)** | **~11.2%** total system CPU | Measured across 8 logical CPUs during active/idle polling (`HAND_IDLE_POLL_STRIDE = 1`, `IDLE_FPS = 10.0`) with `SessionRecorder` enabled |
+| **Python Engine RAM (`python.exe`)** | **~584.2 MB** Working Set | Live camera streaming (`640x480` `CAP_MSMF`), LiteRT/XNNPACK CPU runtime (`num_hands = 1`), `SessionRecorder`, and both loaded models |
+| **GUI Wrapper RAM (`AirDesk.exe`)** | **~55.2 MB** Working Set | Lightweight WinForms process with live `RichTextBox` console (capped at 1,500 lines) |
+| **Idle-Polling CPU Utilization** | **~2.9%** total system CPU | Measured across 8 logical CPUs with camera actively streaming (`121` frames / `9.7s`, `IDLE_FPS = 10.0`) |
 | **OS Scheduling Priority** | `BELOW_NORMAL_PRIORITY_CLASS` | Applied via Win32 `OpenProcess` / `SetPriorityClass` so foreground apps never stutter |
 
 ---
