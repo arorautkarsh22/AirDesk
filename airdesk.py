@@ -15,6 +15,7 @@ import urllib.request
 import cv2
 import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions, vision
+import numpy as np
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CALIBRATION_PATH = os.path.join(BASE_DIR, "calibration.json")
@@ -24,7 +25,7 @@ FACE_MODEL_URL = (
 )
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
-    "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+    "hand_landmarker/hand_landmarker/float16/1/hand_lask"
 )
 
 WINDOW_NAME = "AirDesk Camera Preview"
@@ -37,7 +38,7 @@ EYE_LANDMARKS = (
 
 # Hand landmark indices for finger counting: (label, tip, dip, pip, mcp)
 FINGER_LANDMARKS = (
-    ("I", 8, 7, 6, 5),     # Index
+    ("I", 8, 7, 6, 5),     # Indexndmarker.ta
     ("M", 12, 11, 10, 9),  # Middle
     ("R", 16, 15, 14, 13), # Ring
     ("P", 20, 19, 18, 17), # Pinky
@@ -59,8 +60,10 @@ VK_MAP = {
     "win": 0x5B,
     "left": 0x25,
     "right": 0x27,
+    "vol_down": 0xAE,
+    "vol_up": 0xAF,
 }
-EXTENDED_VKS = {0x5B, 0x25, 0x27}  # VK_LWIN, VK_LEFT, VK_RIGHT require extended flag on Windows
+EXTENDED_VKS = {0x5B, 0x25, 0x27, 0xAE, 0xAF}  # LWIN, LEFT, RIGHT, VOLUME_DOWN, VOLUME_UP
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 MOUSEEVENTF_MOVE = 0x0001
@@ -69,6 +72,7 @@ MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_VIRTUALDESK = 0x4000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 
@@ -89,6 +93,7 @@ GLOBAL_HOTKEYS = {
     7: (0x4D, "toggle_hand_mode"),  # M
     8: (0x5A, "zero_finger"),       # Z
     9: (0x51, "quit"),              # Q
+    10: (0x52, "toggle_record"),    # R
 }
 
 LOCAL_KEY_COMMANDS = {
@@ -106,16 +111,17 @@ LOCAL_KEY_COMMANDS = {
     ord("-"): "narrow_dead_zone",
     ord("_"): "narrow_dead_zone",
     ord("i"): "toggle_invert",
+    ord("r"): "toggle_record",
     ord("q"): "quit",
 }
 
 # Performance tuning
 ACTIVE_FPS = 24.0
 CURSOR_FPS = 60.0              # Uncapped up to webcam native rate while moving finger cursor
-IDLE_FPS = 6.0                 # Low CPU polling rate when user is away from camera
+IDLE_FPS = 10.0                # Responsive polling rate when user is away from camera
 IDLE_TIMEOUT_SEC = 3.0
-HAND_IDLE_POLL_STRIDE = 3      # Check for hand every Nth frame when no hand is active
-FACE_CURSOR_POLL_STRIDE = 4    # Check attention every Nth frame while finger cursor is active
+HAND_IDLE_POLL_STRIDE = 1      # Check for hand every frame so hand gestures wake immediately
+FACE_CURSOR_POLL_STRIDE = 12   # Check attention every Nth frame while finger cursor is active
 HAND_ACTIVE_HOLD_SEC = 1.5     # Keep full-rate hand tracking briefly after hand leaves
 CURSOR_PAUSE_EYE_HOLD_SEC = 0.7  # Keep eye scroll paused briefly after lowering hand
 
@@ -132,32 +138,61 @@ AUTO_CALIB_MAX_SPREAD = 0.015  # Max gaze variance allowed during auto-calibrati
 DRIFT_ADAPT_RATE = 0.05        # Slow posture-drift adaptation rate inside inner dead zone
 
 # Gaze scroll tuning (upward eye travel to top bezel is smaller than downward travel)
-DEFAULT_UP_DEAD_ZONE = 0.0085
+DEFAULT_UP_DEAD_ZONE = 0.0045
 DEFAULT_DOWN_DEAD_ZONE = 0.014
-DEFAULT_UP_ACTIVE_SPAN = 0.015
+DEFAULT_UP_ACTIVE_SPAN = 0.010
 DEFAULT_DOWN_ACTIVE_SPAN = 0.025
-UP_DEAD_ZONE_FRACTION = 0.58   # Trigger UP smoothly in top ~42% above neutral
+UP_DEAD_ZONE_FRACTION = 0.42   # Trigger UP smoothly in top ~58% above neutral
 DOWN_DEAD_ZONE_FRACTION = 0.70 # Keep middle/down reading zone stable
 MAX_SCROLL_PER_SEC = 2200.0    # Windows wheel units/sec at full gaze (120 = 1 standard notch)
 MIN_WHEEL_STEP = 6             # Minimum wheel delta emitted per event for smooth scrolling
 
 # Index-finger 180-deg joystick cursor & two-hand click tuning
-JOYSTICK_DEAD_X_DEG = 12.0                # Stay still within +/- 12 deg of neutral horizontal angle
-JOYSTICK_DEAD_Y_DEG = 12.0                # Stay still within +/- 12 deg of neutral vertical angle
-JOYSTICK_SPAN_X_DEG = 35.0                # Horizontal tilt past deadzone for full cursor speed
-JOYSTICK_SPAN_Y_DEG = 35.0                # Vertical tilt past deadzone for full cursor speed
-FINGER_ZERO_SAMPLES = 6                   # ~0.2s steady hold when raising 1 finger to zero X/Y
-FINGER_ZERO_MAX_SPREAD = 14.0             # Max angle spread allowed while auto-zeroing
-FINGER_RESET_AWAY_SEC = 3.0               # Re-zero neutral finger angle & hand role if away longer
+JOYSTICK_DEAD_X_DEG = 11.0                # Stay still within +/- 11 deg of neutral horizontal angle
+JOYSTICK_DEAD_Y_DEG = 11.0                # Stay still within +/- 11 deg of neutral vertical angle
+JOYSTICK_SPAN_X_DEG = 40.0                # Horizontal tilt past deadzone for full cursor speed
+JOYSTICK_SPAN_Y_DEG = 38.0                # Vertical tilt past deadzone for full cursor speed
+FINGER_ZERO_SAMPLES = 5                   # ~0.15s steady hold when raising 1 finger to zero X/Y
+FINGER_ZERO_MAX_SPREAD = 18.0             # Max angle spread allowed while auto-zeroing
+FINGER_RESET_AWAY_SEC = 3.0               # Re-zero neutral finger angle if away longer
 CURSOR_UNLOCK_SEC = 1.2                   # Unlock cursor hand role if pose=1 absent this long
-CURSOR_LOCK_HOLD_SEC = 0.15               # Hold 1 finger briefly before locking cursor role
-MAX_CURSOR_PX_PER_SEC = 450.0             # Linear px/sec (bypassing Windows mouse acceleration)
+CURSOR_LOCK_HOLD_SEC = 0.12               # Hold 1 finger briefly before locking cursor role
+MAX_CURSOR_PX_PER_SEC = 360.0             # Controlled linear px/sec (bypassing Windows mouse acceleration)
+# Trackpad-style hand cursor (speed-adaptive gain; set False to restore finger-tilt joystick)
+CURSOR_MOVE_BY_HAND_POS = True
+HAND_TRACKPAD_MIN_GAIN = 1.85             # Slow hand movement gain (precision aiming)
+HAND_TRACKPAD_MAX_GAIN = 5.20             # Fast hand sweep gain (reaches full screen with plenty of room)
+HAND_TRACKPAD_SPEED_REF = 0.95            # Normalized hand speed (screen-widths/sec) for max gain
 CLICK_HOLD_SEC = 0.24                     # Settling hold before firing 2/3-finger click
 CLICK_COOLDOWN_SEC = 0.45
 CLICK_RELEASE_SEC = 0.16                  # Reset click latch only after hand lowers/closes
+ENABLE_TWO_HAND_FINGER_CLICKS = False     # Use pinch gestures for clicks; disable legacy 2/3-finger auto-clicks
+
+# Pinch-and-tap / Pinch-and-drag
+PINCH_ENTER_RATIO = 0.24                  # 2D thumb-index tip distance / palm_2d to start index pinch
+PINCH_EXIT_RATIO = 0.32                   # Clean hysteresis so releasing pinch unlocks immediately
+PINCH_MID_ENTER_RATIO = 0.20              # 2D thumb-middle tip distance / palm_2d to start middle pinch
+PINCH_MID_EXIT_RATIO = 0.30               # Hysteresis ratio for middle-finger pinch release
+PINCH_HOLD_SEC = 0.05                     # Confirm index pinch (2+ frames) to stop cursor auto-clicks
+MID_PINCH_HOLD_SEC = 0.08                 # Require deliberate hold for middle-pinch Right Click
+PINCH_DRAG_HOLD_SEC = 0.42                # Holding index pinch this long (or moving) enters Left-Down drag
+PINCH_DRAG_MOVE_DIST = 0.055              # Palm translation while pinched to enter drag early
+PINCH_RELEASE_SEC = 0.05                  # Crisp Left Up / tap release as soon as pinch opens
+PINCH_DRAG_GAIN = 2.4                     # Screen-relative hand translation multiplier while dragging
+
+# Side-zone 1-finger controls (mirrored camera X: Left = Volume, Center = Cursor, Right = Brightness)
+SIDE_ZONE_LEFT = 0.18                     # Palm center X < 0.18 enters Volume zone
+SIDE_ZONE_RIGHT = 0.82                    # Palm center X > 0.82 enters Brightness zone
+SIDE_ZONE_HYST = 0.03                     # Boundary hysteresis to prevent cursor/zone flicker
+SIDE_ZONE_DWELL_SEC = 0.08                # Brief dwell inside side zone before stepping Vol/Bright
+SIDE_TIP_DEAD_Y = 0.035                   # Physical vertical finger motion deadzone in side zones
+SIDE_TIP_SPAN_Y = 0.12                    # Vertical motion span for max Volume/Brightness rate
+SIDE_MIN_INTERVAL_SEC = 0.05              # Fastest step rate (~20 steps/s) at full tilt
+SIDE_MAX_INTERVAL_SEC = 0.18              # Gentle step rate (~5.5 steps/s) near deadzone
+BRIGHTNESS_STEP = 2                       # Brightness percentage step per tick (0..100)
 
 # Open-palm Alt+Tab dial tuning
-ALTTAB_OPEN_HOLD_SEC = 0.24               # Hold open palm briefly to show Alt+Tab menu
+ALTTAB_OPEN_HOLD_SEC = 0.38               # Deliberate open-palm hold before showing Alt+Tab menu
 ALTTAB_RELEASE_SEC = 0.28                 # Close fist or lower hand to select & switch
 ALTTAB_COOLDOWN_SEC = 0.45                # Suppress clicks/cursor briefly after releasing Alt+Tab
 ALTTAB_DEAD_DEG = 14.0                    # Center deadzone keeping initial selection steady
@@ -169,6 +204,8 @@ SWIPE_WINDOW_SEC = 0.55
 SWIPE_THRESHOLD = 0.10
 SWIPE_COOLDOWN_SEC = 0.8
 HAND_LOSS_GRACE_SEC = 0.25
+RESTING_HAND_MIN_PALM_Y = 0.78            # Ignore hands resting low on the table/desk (bottom 22% of frame)
+AUTO_RECORD_SESSION = True                # Automatically record timestamped logs + video for diagnostics
 
 
 def set_background_process_priority():
@@ -203,16 +240,173 @@ def ensure_model(filename, url):
 
 
 def open_camera(camera_index=0):
-    """Open webcam at lightweight 640x360 resolution with minimal capture buffering."""
-    cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+    """Open webcam preferring Media Foundation (true 30 FPS) with DirectShow fallback."""
+    cap = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
+    if not cap.isOpened():
+        cap.release()
+        cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
     if not cap.isOpened():
         cap.release()
         cap = cv2.VideoCapture(camera_index)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
     cap.set(cv2.CAP_PROP_FPS, 30)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
+
+
+_GAMMA_LUT_CACHE = {}
+
+
+def enhance_low_light_bgr(frame):
+    """Fast LUT gamma lift on dim/mid lighting frames so MediaPipe keeps tracking cleanly."""
+    sample = frame[::8, ::8]
+    mean_luma = float(sample.mean())
+    if mean_luma >= 105.0:
+        return frame
+    gamma = 0.62 if mean_luma < 65.0 else 0.78
+    lut = _GAMMA_LUT_CACHE.get(gamma)
+    if lut is None:
+        lut = np.array([min(255, int(((i / 255.0) ** gamma) * 255.0)) for i in range(256)], dtype=np.uint8)
+        _GAMMA_LUT_CACHE[gamma] = lut
+    return cv2.LUT(frame, lut)
+
+
+class LatestFrameCamera:
+    """Continuously drain webcam frames on a background thread so inference always gets the newest frame."""
+
+    def __init__(self, camera_index=0):
+        self._cap = open_camera(camera_index)
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._running = self._cap.isOpened()
+        self._frame = None
+        self._seq = 0
+        self._last_read_seq = 0
+        self._thread = None
+        if self._running:
+            self._thread = threading.Thread(target=self._reader_loop, daemon=True)
+            self._thread.start()
+
+    def _reader_loop(self):
+        while self._running:
+            ret, frame = self._cap.read()
+            if not ret:
+                with self._cond:
+                    self._running = False
+                    self._cond.notify_all()
+                break
+            with self._cond:
+                self._frame = frame
+                self._seq += 1
+                self._cond.notify_all()
+
+    def isOpened(self):
+        return self._running and self._cap.isOpened()
+
+    def read(self):
+        with self._cond:
+            if self._seq == self._last_read_seq and self._running:
+                self._cond.wait(timeout=1.0)
+            if self._frame is None:
+                return False, None
+            self._last_read_seq = self._seq
+            return True, self._frame
+
+    def release(self):
+        with self._cond:
+            self._running = False
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        self._cap.release()
+
+
+class SessionRecorder:
+    """Non-blocking background recorder for timestamped JSONL telemetry/events and annotated preview video."""
+
+    def __init__(self, base_dir):
+        self._base_dir = base_dir
+        self._queue = queue.SimpleQueue()
+        self._thread = None
+        self._active = False
+        self._dir = None
+        self._log_fh = None
+        self._writer = None
+        self._t0 = time.monotonic()
+
+    @property
+    def active(self):
+        return self._active
+
+    @property
+    def session_dir(self):
+        return self._dir
+
+    def start(self, width, height, fps=20.0):
+        if self._active:
+            return
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        self._dir = os.path.join(self._base_dir, "recordings", f"session_{stamp}")
+        os.makedirs(self._dir, exist_ok=True)
+        self._log_fh = open(os.path.join(self._dir, "events.jsonl"), "w", encoding="utf-8")
+        self._fps = fps
+        self._writer = None
+        self._t0 = time.monotonic()
+        self._active = True
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+        print(f"Recording started -> {self._dir}")
+
+    def _worker(self):
+        while True:
+            item = self._queue.get()
+            if item is None:
+                break
+            kind, payload = item
+            if kind == "log" and self._log_fh is not None:
+                self._log_fh.write(json.dumps(payload) + "\n")
+            elif kind == "frame":
+                if self._writer is None and self._dir is not None:
+                    fh, fw = payload.shape[:2]
+                    fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+                    self._writer = cv2.VideoWriter(os.path.join(self._dir, "session.avi"), fourcc, self._fps, (fw, fh))
+                    if not self._writer.isOpened():
+                        self._writer = None
+                if self._writer is not None:
+                    self._writer.write(payload)
+
+    def record(self, frame, ts_wall, mono_now, entry, draw_overlay=True):
+        if not self._active:
+            return
+        entry["ts"] = ts_wall
+        entry["t"] = round(mono_now - self._t0, 3)
+        self._queue.put(("log", entry))
+        out = frame.copy()
+        if draw_overlay:
+            cv2.putText(
+                out, f"REC {ts_wall} f={entry.get('f', 0)}", (out.shape[1] - 285, 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 80, 255), 1,
+            )
+        self._queue.put(("frame", out))
+
+    def stop(self):
+        if not self._active:
+            return
+        self._active = False
+        self._queue.put(None)
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        if self._writer is not None:
+            self._writer.release()
+            self._writer = None
+        if self._log_fh is not None:
+            self._log_fh.flush()
+            self._log_fh.close()
+            self._log_fh = None
+        print(f"Recording saved -> {self._dir}")
 
 
 def load_calibration():
@@ -309,16 +503,18 @@ def get_cursor_pos():
 
 
 def set_cursor_pos(x, y):
-    """Move Windows mouse cursor directly without OS pointer acceleration."""
+    """Move Windows mouse cursor with real move events and sub-pixel float clamping."""
     user32 = ctypes.windll.user32
     vx = user32.GetSystemMetrics(76)        # SM_XVIRTUALSCREEN
     vy = user32.GetSystemMetrics(77)        # SM_YVIRTUALSCREEN
     vw = max(user32.GetSystemMetrics(78), 1)  # SM_CXVIRTUALSCREEN
     vh = max(user32.GetSystemMetrics(79), 1)  # SM_CYVIRTUALSCREEN
-    cx = max(vx, min(vx + vw - 1, int(round(x))))
-    cy = max(vy, min(vy + vh - 1, int(round(y))))
-    user32.SetCursorPos(cx, cy)
-    return float(cx), float(cy)
+    fx = max(float(vx), min(float(vx + vw - 1), float(x)))
+    fy = max(float(vy), min(float(vy + vh - 1), float(y)))
+    norm_x = int(round((fx - vx) * 65535.0 / max(vw - 1, 1)))
+    norm_y = int(round((fy - vy) * 65535.0 / max(vh - 1, 1)))
+    user32.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, norm_x, norm_y, 0, 0)
+    return fx, fy
 
 
 def send_mouse_click(button):
@@ -332,6 +528,16 @@ def send_mouse_click(button):
     user32.mouse_event(down_flag, 0, 0, 0, 0)
     time.sleep(0.015)
     user32.mouse_event(up_flag, 0, 0, 0, 0)
+
+
+def mouse_left_down():
+    """Press and hold the Windows left mouse button."""
+    ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+
+
+def mouse_left_up():
+    """Release the Windows left mouse button."""
+    ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
 def key_down(key):
@@ -355,8 +561,129 @@ def key_up(key):
 def tap_key(key, hold_sec=0.015):
     """Press and release a single Windows virtual key."""
     key_down(key)
-    time.sleep(hold_sec)
+    if hold_sec > 0.0:
+        time.sleep(hold_sec)
     key_up(key)
+
+
+class BrightnessController:
+    """Non-blocking background WMI screen brightness controller (laptop/internal displays)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._stop = False
+        self._target = None
+        self._current = None
+        self._supported = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._started = False
+
+    def start(self):
+        if not self._started:
+            self._started = True
+            self._thread.start()
+
+    def stop(self):
+        self._stop = True
+        self._event.set()
+        if self._started:
+            self._thread.join(timeout=1.0)
+
+    def adjust(self, delta):
+        """Queue a relative brightness change and return the new target %, or None if unsupported."""
+        if not self._supported:
+            return None
+        if not self._started:
+            self.start()
+        with self._lock:
+            if self._current is None:
+                self._current = self._read_initial_sync()
+                if self._current is None:
+                    self._supported = False
+                    return None
+            new_val = max(0, min(100, int(self._current + delta)))
+            self._current = new_val
+            self._target = new_val
+        self._event.set()
+        return new_val
+
+    def _read_initial_sync(self):
+        try:
+            import pythoncom
+            import win32com.client
+        except ImportError:
+            return None
+        pythoncom.CoInitialize()
+        try:
+            svc = win32com.client.GetObject(r"winmgmts:\\.\root\WMI")
+            instances = list(svc.InstancesOf("WmiMonitorBrightness"))
+            if not instances:
+                return None
+            return int(instances[0].CurrentBrightness)
+        except Exception:
+            return None
+        finally:
+            pythoncom.CoUninitialize()
+
+    def _run(self):
+        try:
+            import pythoncom
+            import win32com.client
+        except ImportError:
+            self._supported = False
+            return
+        pythoncom.CoInitialize()
+        meth = None
+        in_proto = None
+        try:
+            svc = win32com.client.GetObject(r"winmgmts:\\.\root\WMI")
+            methods = list(svc.InstancesOf("WmiMonitorBrightnessMethods"))
+            if not methods:
+                self._supported = False
+                return
+            meth = methods[0]
+            in_proto = meth.Methods_("WmiSetBrightness").InParameters
+        except Exception:
+            self._supported = False
+            pythoncom.CoUninitialize()
+            return
+
+        try:
+            while not self._stop:
+                self._event.wait(timeout=0.5)
+                self._event.clear()
+                while not self._stop:
+                    with self._lock:
+                        val = self._target
+                        self._target = None
+                    if val is None:
+                        break
+                    try:
+                        p = in_proto.SpawnInstance_()
+                        p.Timeout = 1
+                        p.Brightness = int(val)
+                        meth.ExecMethod_("WmiSetBrightness", p)
+                    except Exception:
+                        pass
+        finally:
+            pythoncom.CoUninitialize()
+
+
+def classify_hand_zone(hand_x, prev_zone):
+    """Classify mirrored camera X (0..1) into LEFT_VOLUME, CENTER_CURSOR, or RIGHT_BRIGHTNESS."""
+    if prev_zone == "LEFT_VOLUME":
+        if hand_x <= SIDE_ZONE_LEFT + SIDE_ZONE_HYST:
+            return "LEFT_VOLUME"
+    elif prev_zone == "RIGHT_BRIGHTNESS":
+        if hand_x >= SIDE_ZONE_RIGHT - SIDE_ZONE_HYST:
+            return "RIGHT_BRIGHTNESS"
+
+    if hand_x < SIDE_ZONE_LEFT:
+        return "LEFT_VOLUME"
+    if hand_x > SIDE_ZONE_RIGHT:
+        return "RIGHT_BRIGHTNESS"
+    return "CENTER_CURSOR"
 
 
 def send_hotkey(*keys):
@@ -405,7 +732,7 @@ def joystick_axis_velocity(angle_deg, dead_deg, span_deg):
     if abs(angle_deg) <= dead_deg:
         return 0.0
     progress = min((abs(angle_deg) - dead_deg) / span_deg, 1.0)
-    speed = MAX_CURSOR_PX_PER_SEC * (progress ** 2.2)
+    speed = 10.0 + (MAX_CURSOR_PX_PER_SEC - 10.0) * (progress ** 2.0)
     return speed if angle_deg > 0 else -speed
 
 
@@ -496,20 +823,104 @@ def is_finger_extended(hand_lm, mcp_idx, pip_idx, dip_idx, tip_idx, palm_len, mi
     return c_mid > min_mid and c_out > min_out and reach > min_reach
 
 
-def is_open_palm(hand_lm):
+def is_hand_pinching(hand_lm, lm_3d, was_pinching=False, enter_ratio=None):
+    """Return True when Thumb tip (4) and Index tip (8) are pinched together."""
+    palm_2d = max(
+        math.hypot(hand_lm[9].x - hand_lm[0].x, hand_lm[9].y - hand_lm[0].y),
+        math.hypot(hand_lm[17].x - hand_lm[5].x, hand_lm[17].y - hand_lm[5].y) * 1.15,
+        1e-6,
+    )
+    pinch_2d = math.hypot(hand_lm[4].x - hand_lm[8].x, hand_lm[4].y - hand_lm[8].y) / palm_2d
+    thresh = PINCH_EXIT_RATIO if was_pinching else (enter_ratio if enter_ratio is not None else PINCH_ENTER_RATIO)
+    if pinch_2d > thresh:
+        return False
+    if not was_pinching and lm_3d is not None:
+        palm_len = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
+        pinch_3d = landmark_dist(lm_3d[4], lm_3d[8]) / palm_len
+        if pinch_3d > 0.72:
+            return False
+        i_reach = landmark_dist(lm_3d[5], lm_3d[8]) / palm_len
+        i_mid = vector_cos(lm_3d[5], lm_3d[6], lm_3d[7])
+        if i_reach < 0.58 or i_mid < 0.50:
+            return False
+        m_up = is_finger_extended(lm_3d, 9, 10, 11, 12, palm_len)
+        r_up = is_finger_extended(lm_3d, 13, 14, 15, 16, palm_len)
+        p_up = is_finger_extended(lm_3d, 17, 18, 19, 20, palm_len)
+        if m_up or (int(m_up) + int(r_up) + int(p_up) >= 2):
+            return False
+    return True
+
+
+def is_middle_pinching(hand_lm, lm_3d, was_pinching=False, enter_ratio=None):
+    """Return True when Thumb tip (4) and Middle tip (12) are pinched together (Right Click)."""
+    palm_2d = max(
+        math.hypot(hand_lm[9].x - hand_lm[0].x, hand_lm[9].y - hand_lm[0].y),
+        math.hypot(hand_lm[17].x - hand_lm[5].x, hand_lm[17].y - hand_lm[5].y) * 1.15,
+        1e-6,
+    )
+    mid_2d = math.hypot(hand_lm[4].x - hand_lm[12].x, hand_lm[4].y - hand_lm[12].y) / palm_2d
+    thresh = PINCH_MID_EXIT_RATIO if was_pinching else (enter_ratio if enter_ratio is not None else PINCH_MID_ENTER_RATIO)
+    if mid_2d > thresh:
+        return False
+    idx_2d = math.hypot(hand_lm[4].x - hand_lm[8].x, hand_lm[4].y - hand_lm[8].y) / palm_2d
+    if idx_2d < 0.63:
+        return False
+    if not was_pinching and lm_3d is not None:
+        palm_len = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
+        mid_3d = landmark_dist(lm_3d[4], lm_3d[12]) / palm_len
+        if mid_3d > 0.65:
+            return False
+        if not is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len):
+            return False
+        m_reach = landmark_dist(lm_3d[9], lm_3d[12]) / palm_len
+        m_mid = vector_cos(lm_3d[9], lm_3d[10], lm_3d[11])
+        if m_reach < 0.28 or m_mid < 0.05:
+            return False
+    return True
+
+
+def is_open_palm(hand_lm, lm_2d=None):
     """Return True only for a genuine 5-finger spread open palm (I, M, R, P + Thumb)."""
     palm_len = max(landmark_dist(hand_lm[0], hand_lm[9]), 1e-6)
     palm_width = max(landmark_dist(hand_lm[5], hand_lm[17]), 1e-6)
     thumb_out = (
-        vector_cos(hand_lm[2], hand_lm[3], hand_lm[4]) > 0.70
-        and landmark_dist(hand_lm[4], hand_lm[17]) > palm_width * 1.25
+        vector_cos(hand_lm[2], hand_lm[3], hand_lm[4]) > 0.65
+        and landmark_dist(hand_lm[4], hand_lm[17]) > palm_width * 1.22
     )
     if not thumb_out:
         return False
+    if lm_2d is not None:
+        palm_2d = max(
+            math.hypot(lm_2d[9].x - lm_2d[0].x, lm_2d[9].y - lm_2d[0].y),
+            math.hypot(lm_2d[17].x - lm_2d[5].x, lm_2d[17].y - lm_2d[5].y) * 1.15,
+            1e-6,
+        )
+        pcx = (lm_2d[0].x + lm_2d[9].x) * 0.5
+        pcy = (lm_2d[0].y + lm_2d[9].y) * 0.5
+        for tip_idx in (8, 12, 16, 20):
+            if math.hypot(lm_2d[tip_idx].x - lm_2d[0].x, lm_2d[tip_idx].y - lm_2d[0].y) < palm_2d * 1.25:
+                return False
+            if math.hypot(lm_2d[tip_idx].x - pcx, lm_2d[tip_idx].y - pcy) < palm_2d * 0.80:
+                return False
+        if math.hypot(lm_2d[8].x - lm_2d[20].x, lm_2d[8].y - lm_2d[20].y) < palm_2d * 1.05:
+            return False
     return all(
-        is_finger_extended(hand_lm, mcp, pip, dip, tip, palm_len, min_mid=0.65, min_out=0.68, min_reach=0.52)
+        is_finger_extended(hand_lm, mcp, pip, dip, tip, palm_len, min_mid=0.62, min_out=0.65, min_reach=0.60)
         for _, tip, dip, pip, mcp in FINGER_LANDMARKS
     )
+
+
+def is_closed_fist(hand_lm, was_fist=False):
+    """Return True when all four fingers (I, M, R, P) are curled into a closed fist."""
+    palm_len = max(landmark_dist(hand_lm[0], hand_lm[9]), 1e-6)
+    max_wrist = 1.45 if was_fist else 1.32
+    max_mcp = 0.76 if was_fist else 0.65
+    for _, tip_idx, _, _, mcp_idx in FINGER_LANDMARKS:
+        tip_wrist = landmark_dist(hand_lm[0], hand_lm[tip_idx]) / palm_len
+        tip_mcp = landmark_dist(hand_lm[mcp_idx], hand_lm[tip_idx]) / palm_len
+        if tip_wrist > max_wrist or tip_mcp > max_mcp:
+            return False
+    return True
 
 
 def palm_rotation_deg(hand_lm):
@@ -519,7 +930,7 @@ def palm_rotation_deg(hand_lm):
     return math.degrees(math.atan2(dx, -dy))
 
 
-def is_hand_near_face_or_head(hand_lm, face_box, open_palm=False):
+def is_hand_near_face_or_head(hand_lm, face_box, open_palm=False, is_pointing=False):
     """Return True when the hand is touching/scratching the face, chin, or head/scalp."""
     if face_box is None:
         return False
@@ -544,7 +955,7 @@ def is_hand_near_face_or_head(hand_lm, face_box, open_palm=False):
         return True
     if knuckle_head_hits >= 2 and depth_ratio <= 0.80:
         return True
-    if not open_palm:
+    if not open_palm and not is_pointing:
         tip_pts = (hand_lm[4], hand_lm[8], hand_lm[12], hand_lm[16], hand_lm[20])
         tip_hits = sum(1 for pt in tip_pts if head_x0 <= pt.x <= head_x1 and head_y0 <= pt.y <= head_y1)
         if tip_hits >= 2 and depth_ratio <= 0.78:
@@ -554,10 +965,24 @@ def is_hand_near_face_or_head(hand_lm, face_box, open_palm=False):
     face_x0 = fx_min - 0.28 * fw
     face_x1 = fx_max + 0.28 * fw
     face_y0 = fy_min - 0.08 * fh
-    face_y1 = fy_max + 0.18 * fh
+    face_y1 = fy_max + 0.22 * fh
     face_pts = (hand_lm[0], hand_lm[5], hand_lm[9], hand_lm[13], hand_lm[17], hand_lm[8], hand_lm[12], hand_lm[16])
     face_hits = sum(1 for pt in face_pts if face_x0 <= pt.x <= face_x1 and face_y0 <= pt.y <= face_y1)
-    return face_hits >= 2 and depth_ratio <= 0.72 and not open_palm
+    return face_hits >= 2 and depth_ratio <= 0.80 and not open_palm and not is_pointing
+
+
+def segment_dir_cos(hand_lm, a1, a2, b1, b2):
+    """Return 3D direction cosine between vectors a1->a2 and b1->b2."""
+    v1x = hand_lm[a2].x - hand_lm[a1].x
+    v1y = hand_lm[a2].y - hand_lm[a1].y
+    v1z = getattr(hand_lm[a2], "z", 0.0) - getattr(hand_lm[a1], "z", 0.0)
+    v2x = hand_lm[b2].x - hand_lm[b1].x
+    v2y = hand_lm[b2].y - hand_lm[b1].y
+    v2z = getattr(hand_lm[b2], "z", 0.0) - getattr(hand_lm[b1], "z", 0.0)
+    denom = math.sqrt(v1x * v1x + v1y * v1y + v1z * v1z) * math.sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
+    if denom < 1e-6:
+        return 0.0
+    return (v1x * v2x + v1y * v2y + v1z * v2z) / denom
 
 
 def get_cursor_pose(hand_lm):
@@ -567,14 +992,14 @@ def get_cursor_pose(hand_lm):
     1-finger cursor, 2-finger left click, 3-finger right click, and 5-finger open palm disjoint.
     """
     palm_len = max(landmark_dist(hand_lm[0], hand_lm[9]), 1e-6)
-    i_up = is_finger_extended(hand_lm, 5, 6, 7, 8, palm_len, min_mid=0.05, min_reach=0.38)
+    i_up = is_finger_extended(hand_lm, 5, 6, 7, 8, palm_len, min_mid=0.0, min_out=0.25, min_reach=0.32)
     m_up = is_finger_extended(hand_lm, 9, 10, 11, 12, palm_len, min_mid=0.22, min_out=0.46, min_reach=0.44)
     p_up = is_finger_extended(hand_lm, 17, 18, 19, 20, palm_len, min_mid=0.65, min_out=0.68, min_reach=0.52)
 
+    mid_reach = max(landmark_dist(hand_lm[9], hand_lm[12]), 1e-6)
     if i_up and m_up:
         if p_up and is_open_palm(hand_lm):
             return 0, []
-        mid_reach = max(landmark_dist(hand_lm[9], hand_lm[12]), 1e-6)
         mid_wrist = max(landmark_dist(hand_lm[0], hand_lm[12]), 1e-6)
         ring_reach = landmark_dist(hand_lm[13], hand_lm[16])
         ring_wrist = landmark_dist(hand_lm[0], hand_lm[16])
@@ -582,11 +1007,15 @@ def get_cursor_pose(hand_lm):
             is_finger_extended(hand_lm, 13, 14, 15, 16, palm_len, min_mid=0.20, min_out=0.42, min_reach=0.46)
             and (ring_reach / mid_reach) >= 0.64
             and (ring_wrist / mid_wrist) >= 0.70
+            and segment_dir_cos(hand_lm, 9, 12, 13, 16) >= 0.72
         )
         if r_up:
             return 3, ["I", "M", "R"]
         return 2, ["I", "M"]
     if i_up and not p_up:
+        # Reject transitional/angled 2-finger poses where Middle is still partially aligned with Index
+        if (mid_reach / palm_len) >= 0.44 and segment_dir_cos(hand_lm, 5, 8, 9, 12) >= 0.72:
+            return 0, []
         return 1, ["I"]
     return 0, []
 
@@ -747,6 +1176,10 @@ def handle_command(cmd, state):
         print("Resetting hand role locks and Alt+Tab state...")
         return True
 
+    if cmd == "toggle_record":
+        state["toggle_record"] = True
+        return True
+
     if cmd == "widen_dead_zone":
         state["up_dead_zone"] = min(state["up_dead_zone"] * 1.15, 0.08)
         state["down_dead_zone"] = min(state["down_dead_zone"] * 1.15, 0.10)
@@ -876,21 +1309,27 @@ def main():
         base_options=BaseOptions(model_asset_path=face_model_path),
         running_mode=vision.RunningMode.VIDEO,
         num_faces=1,
-        min_face_detection_confidence=0.5,
-        min_face_presence_confidence=0.5,
-        min_tracking_confidence=0.5,
+        min_face_detection_confidence=0.55,
+        min_face_presence_confidence=0.55,
+        min_tracking_confidence=0.55,
+        output_face_blendshapes=True,
         output_facial_transformation_matrixes=True,
     )
     hand_options = vision.HandLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=hand_model_path),
         running_mode=vision.RunningMode.VIDEO,
-        num_hands=2,
-        min_hand_detection_confidence=0.5,
-        min_hand_presence_confidence=0.5,
-        min_tracking_confidence=0.4,
+        num_hands=1,
+        min_hand_detection_confidence=0.30,
+        min_hand_presence_confidence=0.25,
+        min_tracking_confidence=0.25,
     )
 
     saved = load_calibration()
+    saved_up_dz = float(saved.get("up_dead_zone", DEFAULT_UP_DEAD_ZONE))
+    saved_up_span = float(saved.get("up_active_span", DEFAULT_UP_ACTIVE_SPAN))
+    if saved.get("top_ratio") is None:
+        saved_up_dz = min(saved_up_dz, DEFAULT_UP_DEAD_ZONE)
+        saved_up_span = min(saved_up_span, DEFAULT_UP_ACTIVE_SPAN)
     # Auto-calibrate neutral gaze fresh on startup so posture changes never trigger stale scrolling
     state = {
         "neutral_ratio": None,
@@ -901,9 +1340,9 @@ def main():
         "smoothed_ratio": None,
         "auto_mode": True,
         "auto_calib_samples": deque(maxlen=AUTO_CALIB_SAMPLES),
-        "up_dead_zone": float(saved.get("up_dead_zone", DEFAULT_UP_DEAD_ZONE)),
+        "up_dead_zone": saved_up_dz,
         "down_dead_zone": float(saved.get("down_dead_zone", DEFAULT_DOWN_DEAD_ZONE)),
-        "up_active_span": float(saved.get("up_active_span", DEFAULT_UP_ACTIVE_SPAN)),
+        "up_active_span": saved_up_span,
         "down_active_span": float(saved.get("down_active_span", DEFAULT_DOWN_ACTIVE_SPAN)),
         "invert_scroll": bool(saved.get("invert_scroll", False)),
         "scroll_paused": False,
@@ -912,6 +1351,7 @@ def main():
         "hand_mode": "cursor",
         "rezero_finger": False,
         "reset_hands": False,
+        "toggle_record": False,
         "show_preview": not args.background,
     }
 
@@ -933,7 +1373,12 @@ def main():
     emit_status("HANDMODE", state["hand_mode"].upper())
     last_emitted_state = None
 
-    cap = open_camera(0)
+    cap = LatestFrameCamera(0)
+    recorder = SessionRecorder(BASE_DIR)
+    if AUTO_RECORD_SESSION:
+        recorder.start(640, 360, fps=20.0)
+    last_logged_event = ""
+    last_logged_until = 0.0
     face_landmarker = vision.FaceLandmarker.create_from_options(face_options)
     hand_landmarker = vision.HandLandmarker.create_from_options(hand_options)
     hand_executor = ThreadPoolExecutor(max_workers=1)
@@ -954,8 +1399,17 @@ def main():
     last_looking_at_screen = True
     last_away_reason = "no face"
     last_swipe_time = 0.0
-    cursor_filter_x = OneEuroFilter(min_cutoff=0.75, beta=0.22, d_cutoff=1.0)
-    cursor_filter_y = OneEuroFilter(min_cutoff=0.75, beta=0.22, d_cutoff=1.0)
+    cursor_filter_x = OneEuroFilter(min_cutoff=2.2, beta=0.80, d_cutoff=1.0)
+    cursor_filter_y = OneEuroFilter(min_cutoff=2.2, beta=0.80, d_cutoff=1.0)
+    hand_cursor_filter_x = OneEuroFilter(min_cutoff=1.3, beta=0.45, d_cutoff=1.0)
+    hand_cursor_filter_y = OneEuroFilter(min_cutoff=1.3, beta=0.45, d_cutoff=1.0)
+    hand_cursor_prev_x = None
+    hand_cursor_prev_y = None
+    hand_cursor_px_x = None
+    hand_cursor_px_y = None
+    coast_vx_px = 0.0
+    coast_vy_px = 0.0
+    hand_pose_hist = {}
     finger_zero_samples = deque(maxlen=FINGER_ZERO_SAMPLES)
     neutral_tilt_x = None
     neutral_tilt_y = None
@@ -967,10 +1421,42 @@ def main():
     cursor_candidate_label = None
     cursor_candidate_start = 0.0
     last_cursor_hand_seen = 0.0
+    finger_zone = None
+    side_zone_enter_time = 0.0
+    side_neutral_tip_y = None
+    last_side_step_time = 0.0
+    brightness_ctrl = BrightnessController()
     click_pose_samples = deque()
     click_session_locked = False
     click_absent_since = None
     last_click_time = 0.0
+    pinch_dragging = False
+    pinch_tap_armed = False
+    pinch_hand_label = None
+    pinch_start = None
+    pinch_release_since = None
+    pinch_anchor_x = None
+    pinch_anchor_y = None
+    pinch_prev_x = None
+    pinch_prev_y = None
+    pinch_cursor_x = None
+    pinch_cursor_y = None
+    pinch_filter_x = OneEuroFilter(min_cutoff=2.4, beta=0.90, d_cutoff=1.0)
+    pinch_filter_y = OneEuroFilter(min_cutoff=2.4, beta=0.90, d_cutoff=1.0)
+    mid_pinch_armed = False
+    mid_pinch_hand_label = None
+    mid_pinch_start = None
+    mid_pinch_release_since = None
+    mid_pinch_anchor_x = None
+    mid_pinch_anchor_y = None
+    mid_pinch_suppressed = {}
+    mid_pinch_last_open = {}
+    fist_clutch_active = {}
+    last_index_pinch_time = -999.0
+    pinch_miss_since = None
+    mid_pinch_miss_since = None
+    open_idx_baseline = 0.95
+    open_mid_baseline = 0.95
     alttab_active = False
     alttab_hand_label = None
     alttab_open_start = None
@@ -1005,7 +1491,8 @@ def main():
             frame_index += 1
             frame = cv2.flip(frame, 1)
             h, w, _ = frame.shape
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            infer_bgr = enhance_low_light_bgr(frame)
+            rgb = cv2.cvtColor(infer_bgr, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
             mono_now = time.monotonic()
@@ -1023,7 +1510,9 @@ def main():
                 and (now - last_hand_seen) <= CURSOR_PAUSE_EYE_HOLD_SEC
             )
             run_hand = hand_active or (frame_index % HAND_IDLE_POLL_STRIDE == 0)
-            run_face = (not cursor_hold_active) or (frame_index % FACE_CURSOR_POLL_STRIDE == 0)
+            run_face = (not pinch_dragging) and (
+                (not cursor_hold_active) or (frame_index % FACE_CURSOR_POLL_STRIDE == 0)
+            )
 
             if run_hand and run_face:
                 hand_future = hand_executor.submit(hand_landmarker.detect_for_video, mp_image, timestamp_ms)
@@ -1039,7 +1528,7 @@ def main():
             hand_has_landmarks = hand_results is not None and bool(hand_results.hand_landmarks)
             if hand_has_landmarks:
                 last_hand_seen = now
-            finger_cursor_active = alttab_active or (
+            finger_cursor_active = alttab_active or (time.monotonic() < alttab_cooldown_until) or (
                 state["hand_mode"] == "cursor"
                 and (now - last_intent_hand_seen) <= CURSOR_PAUSE_EYE_HOLD_SEC
             )
@@ -1075,7 +1564,16 @@ def main():
                 min_open = min(opennesses)
                 blink_thresh = max(0.11, open_eye_baseline * 0.62) if open_eye_baseline is not None else 0.12
                 closing_fast = prev_openness is not None and (prev_openness - min_open) > BLINK_DROP_DELTA
-                eyes_open = min_open >= blink_thresh and not closing_fast
+                blink_blend = 0.0
+                if results.face_blendshapes:
+                    blink_blend = max(
+                        (
+                            b.score for b in results.face_blendshapes[0]
+                            if b.category_name in ("eyeBlinkLeft", "eyeBlinkRight")
+                        ),
+                        default=0.0,
+                    )
+                eyes_open = (min_open >= blink_thresh) and (not closing_fast) and (blink_blend < 0.45)
                 prev_openness = min_open
 
                 if eyes_open:
@@ -1192,7 +1690,7 @@ def main():
                             else:
                                 progress = min((delta - down_dz) / down_span, 1.0)
                             target_velocity = direction * MAX_SCROLL_PER_SEC * (progress ** 1.5)
-                        elif state["auto_mode"] and (-up_dz * 0.70 <= delta <= down_dz * 0.70):
+                        elif state["auto_mode"] and (-up_dz * 0.40 <= delta <= down_dz * 0.60):
                             # Gently adapt to slow posture shifts while reading inside the neutral band
                             drift_blend = 1.0 - math.exp(-dt * DRIFT_ADAPT_RATE)
                             state["neutral_ratio"] += (state["smoothed_ratio"] - state["neutral_ratio"]) * drift_blend
@@ -1253,6 +1751,8 @@ def main():
 
             target_cursor_vx = 0.0
             target_cursor_vy = 0.0
+            hand_dx_px = 0.0
+            hand_dy_px = 0.0
             freeze_cursor = False
 
             if state["reset_hands"]:
@@ -1262,9 +1762,44 @@ def main():
                     alttab_active = False
                     alttab_hand_label = None
                     alttab_cooldown_until = mono_now + ALTTAB_COOLDOWN_SEC
+                if pinch_dragging:
+                    mouse_left_up()
+                    pinch_dragging = False
+                pinch_tap_armed = False
+                pinch_hand_label = None
+                pinch_start = None
+                pinch_release_since = None
+                pinch_anchor_x = None
+                pinch_anchor_y = None
+                pinch_prev_x = None
+                pinch_prev_y = None
+                pinch_cursor_x = None
+                pinch_cursor_y = None
+                pinch_filter_x.reset()
+                pinch_filter_y.reset()
+                mid_pinch_armed = False
+                mid_pinch_hand_label = None
+                mid_pinch_start = None
+                mid_pinch_release_since = None
+                mid_pinch_anchor_x = None
+                mid_pinch_anchor_y = None
+                mid_pinch_suppressed.clear()
+                mid_pinch_last_open.clear()
+                fist_clutch_active.clear()
                 alttab_open_start = None
                 cursor_hand_label = None
                 cursor_candidate_label = None
+                coast_vx_px = 0.0
+                coast_vy_px = 0.0
+                hand_cursor_prev_x = None
+                hand_cursor_prev_y = None
+                hand_cursor_px_x = None
+                hand_cursor_px_y = None
+                hand_cursor_filter_x.reset()
+                hand_cursor_filter_y.reset()
+                hand_pose_hist.clear()
+                finger_zone = None
+                side_neutral_tip_y = None
                 neutral_tilt_x = None
                 neutral_tilt_y = None
                 finger_zero_samples.clear()
@@ -1300,17 +1835,87 @@ def main():
                         and hand_results.handedness[idx]
                         else f"H{idx}"
                     )
-                    open_palm_flag = is_open_palm(lm_3d)
-                    near_face = is_hand_near_face_or_head(hand_lm, active_face_box, open_palm=open_palm_flag)
+                    open_palm_flag = is_open_palm(lm_3d, hand_lm)
+                    pose, tags = get_cursor_pose(lm_3d)
+                    palm_2d = max(
+                        math.hypot(hand_lm[9].x - hand_lm[0].x, hand_lm[9].y - hand_lm[0].y),
+                        math.hypot(hand_lm[17].x - hand_lm[5].x, hand_lm[17].y - hand_lm[5].y) * 1.15,
+                        1e-6,
+                    )
+                    idx_2d_ratio = math.hypot(hand_lm[4].x - hand_lm[8].x, hand_lm[4].y - hand_lm[8].y) / palm_2d
+                    mid_2d_ratio = math.hypot(hand_lm[4].x - hand_lm[12].x, hand_lm[4].y - hand_lm[12].y) / palm_2d
+                    if idx_2d_ratio >= 0.55:
+                        open_idx_baseline = 0.92 * open_idx_baseline + 0.08 * min(idx_2d_ratio, 1.35)
+                    if mid_2d_ratio >= 0.55:
+                        open_mid_baseline = 0.92 * open_mid_baseline + 0.08 * min(mid_2d_ratio, 1.35)
+                    dyn_idx_enter = min(0.25, max(PINCH_ENTER_RATIO, open_idx_baseline * 0.25))
+                    dyn_mid_enter = min(0.22, max(PINCH_MID_ENTER_RATIO, open_mid_baseline * 0.22))
+                    pinching_flag = (not open_palm_flag) and (pose not in (2, 3)) and is_hand_pinching(
+                        hand_lm, lm_3d,
+                        was_pinching=((pinch_dragging or pinch_tap_armed) and pinch_hand_label == handed),
+                        enter_ratio=dyn_idx_enter,
+                    )
+                    if pinching_flag:
+                        last_index_pinch_time = mono_now
+                    if mid_2d_ratio >= 0.42:
+                        mid_pinch_last_open[handed] = mono_now
+                    if mid_2d_ratio >= 0.36:
+                        mid_pinch_suppressed[handed] = False
+                    mid_was_pinching = (mid_pinch_armed and mid_pinch_hand_label == handed)
+                    mid_pinching_flag = (
+                        (not open_palm_flag)
+                        and (not pinching_flag)
+                        and (not mid_pinch_suppressed.get(handed, False))
+                        and ((mono_now - last_index_pinch_time) >= 0.35 or mid_was_pinching)
+                        and is_middle_pinching(hand_lm, lm_3d, was_pinching=mid_was_pinching, enter_ratio=dyn_mid_enter)
+                    )
+                    palm_len_3d = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
+                    i_up_flag = is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len_3d, min_mid=0.0, min_out=0.25, min_reach=0.32)
+                    palm_cy = (hand_lm[0].y + hand_lm[9].y) * 0.5
+                    resting_low = (not (pinch_dragging and pinch_hand_label == handed)) and (palm_cy >= RESTING_HAND_MIN_PALM_Y)
+                    near_face = is_hand_near_face_or_head(
+                        hand_lm, active_face_box, open_palm=open_palm_flag,
+                        is_pointing=(pose == 1 or (cursor_hand_label == handed and i_up_flag and not open_palm_flag))
+                    )
+                    ignore_hand = near_face or resting_low
                     ext_list = get_extended_fingers(lm_3d)
-                    if near_face:
+                    was_fist = fist_clutch_active.get(handed, False)
+                    i_reach_3d = landmark_dist(lm_3d[5], lm_3d[8]) / palm_len_3d
+                    closed_fist_flag = (
+                        (not ignore_hand)
+                        and (not open_palm_flag)
+                        and is_closed_fist(lm_3d, was_fist=was_fist)
+                        and (was_fist or (pose == 0 and not i_up_flag))
+                        and (not (was_fist and i_reach_3d > 0.65 and i_up_flag))
+                    )
+                    fist_clutch_active[handed] = closed_fist_flag
+                    if closed_fist_flag:
+                        pose, tags = 0, []
+                        i_up_flag = False
+                        pinching_flag = False
+                        mid_pinching_flag = False
+                    if ignore_hand:
                         pose, tags = 0, []
                         open_palm_flag = False
-                        gesture_name = "FACE_IGNORE"
+                        i_up_flag = False
+                        pinching_flag = False
+                        mid_pinching_flag = False
+                        closed_fist_flag = False
+                        hand_pose_hist.pop(handed, None)
+                        gesture_name = "FACE_IGNORE" if near_face else "REST_IGNORE"
                     else:
-                        pose, tags = get_cursor_pose(lm_3d)
+                        hist = hand_pose_hist.setdefault(handed, deque(maxlen=3))
+                        hist.append(pose)
+                        if len(hist) >= 2:
+                            top_p, top_cnt = Counter(hist).most_common(1)[0]
+                            if top_cnt >= 2:
+                                pose = top_p
+                                tags = {1: ["I"], 2: ["I", "M"], 3: ["I", "M", "R"]}.get(pose, [])
                         gesture_name = (
-                            "PALM" if open_palm_flag
+                            "FIST_CLUTCH" if closed_fist_flag
+                            else "PINCH_DRAG" if pinching_flag
+                            else "MID_PINCH" if mid_pinching_flag
+                            else "PALM" if open_palm_flag
                             else "RIGHT_CLICK" if pose == 3
                             else "LEFT_CLICK" if pose == 2
                             else "CURSOR" if pose == 1
@@ -1325,9 +1930,33 @@ def main():
                         "tags": tags,
                         "ext": ext_list,
                         "open_palm": open_palm_flag,
-                        "near_face": near_face,
+                        "closed_fist": closed_fist_flag,
+                        "i_up": i_up_flag,
+                        "pinching": pinching_flag,
+                        "mid_pinching": mid_pinching_flag,
+                        "near_face": ignore_hand,
                         "gesture_name": gesture_name,
                     })
+                if len(detected_hands) >= 2:
+                    for i in range(len(detected_hands)):
+                        for j in range(i + 1, len(detected_hands)):
+                            h1, h2 = detected_hands[i], detected_hands[j]
+                            lm1, lm2 = h1["lm"], h2["lm"]
+                            p1x, p1y = (lm1[0].x + lm1[9].x) * 0.5, (lm1[0].y + lm1[9].y) * 0.5
+                            p2x, p2y = (lm2[0].x + lm2[9].x) * 0.5, (lm2[0].y + lm2[9].y) * 0.5
+                            p1_2d = math.hypot(lm1[9].x - lm1[0].x, lm1[9].y - lm1[0].y)
+                            p2_2d = math.hypot(lm2[9].x - lm2[0].x, lm2[9].y - lm2[0].y)
+                            if math.hypot(p1x - p2x, p1y - p2y) <= 1.65 * max(p1_2d, p2_2d, 1e-6):
+                                for hc in (h1, h2):
+                                    hc["near_face"] = True
+                                    hc["pose"] = 0
+                                    hc["tags"] = []
+                                    hc["open_palm"] = False
+                                    hc["closed_fist"] = False
+                                    hc["i_up"] = False
+                                    hc["pinching"] = False
+                                    hc["mid_pinching"] = False
+                                    hc["gesture_name"] = "CLASP_IGNORE"
                 if any(not h["near_face"] for h in detected_hands):
                     last_intent_hand_seen = now
                 live_hands_desc = " ; ".join(
@@ -1348,7 +1977,15 @@ def main():
                                 palm_hand = hnd
                                 alttab_hand_label = hnd["handed"]
                                 break
-                elif looking_at_screen and not click_pose_samples:
+                elif (
+                    looking_at_screen
+                    and not pinch_dragging
+                    and not pinch_tap_armed
+                    and not mid_pinch_armed
+                    and not click_pose_samples
+                    and mono_now >= alttab_cooldown_until
+                    and (mono_now - last_click_time) >= 0.25
+                ):
                     for hnd in detected_hands:
                         if hnd["open_palm"] and not hnd["near_face"]:
                             palm_hand = hnd
@@ -1454,39 +2091,242 @@ def main():
                     live_alttab_desc = "OFF"
                     intent_hands = [hnd for hnd in detected_hands if not hnd["near_face"]]
 
-                    # Pick cursor hand strictly: hold 1 finger for CURSOR_LOCK_HOLD_SEC before locking role
-                    cursor_hand = None
-                    if cursor_hand_label is not None:
-                        cursor_candidate_label = None
-                        for hnd in intent_hands:
-                            if hnd["handed"] == cursor_hand_label and hnd["pose"] == 1:
-                                cursor_hand = hnd
-                                break
-                    else:
-                        cand = next((hnd for hnd in intent_hands if hnd["pose"] == 1), None)
-                        if cand is not None:
-                            if cursor_candidate_label != cand["handed"]:
-                                cursor_candidate_label = cand["handed"]
-                                cursor_candidate_start = mono_now
-                            elif (mono_now - cursor_candidate_start) >= CURSOR_LOCK_HOLD_SEC:
-                                cursor_hand = cand
-                                cursor_hand_label = cand["handed"]
-                                cursor_candidate_label = None
-                                print(f"Cursor hand locked: {cursor_hand_label}")
-                        else:
-                            cursor_candidate_label = None
+                    # Check Index Pinch (quick tap -> Left Click; hold/move -> Left-Down Drag) & Middle Pinch (tap -> Right Click)
+                    pinch_hand = None
+                    mid_pinch_hand = None
+                    if mono_now >= alttab_cooldown_until:
+                        if pinch_dragging or pinch_tap_armed:
+                            pinch_hand = next(
+                                (hnd for hnd in intent_hands if hnd["handed"] == pinch_hand_label and hnd["pinching"]),
+                                None,
+                            )
+                            if pinch_hand is None and len(intent_hands) == 1 and intent_hands[0]["pinching"]:
+                                pinch_hand = intent_hands[0]
+                                pinch_hand_label = pinch_hand["handed"]
+                        elif looking_at_screen or cursor_hand_label is not None:
+                            pinch_hand = next((hnd for hnd in intent_hands if hnd["pinching"]), None)
 
-                    if cursor_hand is not None:
+                        if not pinch_dragging and not pinch_tap_armed:
+                            if mid_pinch_armed:
+                                mid_pinch_hand = next(
+                                    (hnd for hnd in intent_hands if hnd["handed"] == mid_pinch_hand_label and hnd["mid_pinching"]),
+                                    None,
+                                )
+                                if mid_pinch_hand is None and len(intent_hands) == 1 and intent_hands[0]["mid_pinching"]:
+                                    mid_pinch_hand = intent_hands[0]
+                                    mid_pinch_hand_label = mid_pinch_hand["handed"]
+                            elif looking_at_screen or cursor_hand_label is not None:
+                                mid_pinch_hand = next((hnd for hnd in intent_hands if hnd["mid_pinching"]), None)
+
+                    if pinch_dragging:
+                        freeze_cursor = True
+                        click_pose_samples.clear()
+                        click_session_locked = False
+                        click_absent_since = None
+                        if pinch_hand is not None:
+                            pinch_release_since = None
+                            raw_px = (pinch_hand["lm"][4].x + pinch_hand["lm"][8].x) * 0.5
+                            raw_py = (pinch_hand["lm"][4].y + pinch_hand["lm"][8].y) * 0.5
+                            sm_px = pinch_filter_x.filter(raw_px, dt)
+                            sm_py = pinch_filter_y.filter(raw_py, dt)
+                            if pinch_prev_x is not None and pinch_prev_y is not None:
+                                dx_n = sm_px - pinch_prev_x
+                                dy_n = sm_py - pinch_prev_y
+                                user32 = ctypes.windll.user32
+                                sw = max(user32.GetSystemMetrics(0), 1)
+                                sh = max(user32.GetSystemMetrics(1), 1)
+                                if pinch_cursor_x is None or pinch_cursor_y is None:
+                                    pos = get_cursor_pos()
+                                    if pos is not None:
+                                        pinch_cursor_x, pinch_cursor_y = pos
+                                if pinch_cursor_x is not None and pinch_cursor_y is not None:
+                                    pinch_cursor_x += dx_n * sw * PINCH_DRAG_GAIN
+                                    pinch_cursor_y += dy_n * sh * PINCH_DRAG_GAIN
+                                    pinch_cursor_x, pinch_cursor_y = set_cursor_pos(pinch_cursor_x, pinch_cursor_y)
+                            pinch_prev_x, pinch_prev_y = sm_px, sm_py
+                            live_tilt_desc = f"PINCH DRAG [{pinch_hand['handed']}]"
+                        else:
+                            if pinch_release_since is None:
+                                pinch_release_since = mono_now
+                            if (mono_now - pinch_release_since) >= PINCH_RELEASE_SEC:
+                                mouse_left_up()
+                                pinch_dragging = False
+                                pinch_tap_armed = False
+                                pinch_hand_label = None
+                                pinch_start = None
+                                pinch_release_since = None
+                                pinch_anchor_x = None
+                                pinch_anchor_y = None
+                                pinch_prev_x = None
+                                pinch_prev_y = None
+                                pinch_cursor_x = None
+                                pinch_cursor_y = None
+                                pinch_filter_x.reset()
+                                pinch_filter_y.reset()
+                                last_gesture_text = "Pinch released -> LEFT UP"
+                                last_gesture_until = now + 0.9
+                                print(last_gesture_text)
+                        if show_preview and pinch_hand is not None:
+                            p4, p8 = pinch_hand["lm"][4], pinch_hand["lm"][8]
+                            mid_pt = (int((p4.x + p8.x) * 0.5 * w), int((p4.y + p8.y) * 0.5 * h))
+                            cv2.circle(frame, mid_pt, 10, (0, 255, 0), 2)
+                            cv2.putText(frame, "[PINCH DRAG] Holding LEFT CLICK", (20, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    elif pinch_tap_armed:
+                        freeze_cursor = True
+                        click_pose_samples.clear()
+                        if pinch_hand is not None:
+                            pinch_release_since = None
+                            raw_px = (pinch_hand["lm"][4].x + pinch_hand["lm"][8].x) * 0.5
+                            raw_py = (pinch_hand["lm"][4].y + pinch_hand["lm"][8].y) * 0.5
+                            palm_px = (pinch_hand["lm"][0].x + pinch_hand["lm"][9].x) * 0.5
+                            palm_py = (pinch_hand["lm"][0].y + pinch_hand["lm"][9].y) * 0.5
+                            held_dur = mono_now - (pinch_start or mono_now)
+                            moved_dist = math.hypot(palm_px - (pinch_anchor_x or palm_px), palm_py - (pinch_anchor_y or palm_py))
+                            if held_dur >= PINCH_DRAG_HOLD_SEC or (held_dur >= 0.18 and moved_dist >= PINCH_DRAG_MOVE_DIST):
+                                pinch_dragging = True
+                                pinch_tap_armed = False
+                                pinch_filter_x.reset()
+                                pinch_filter_y.reset()
+                                pinch_prev_x = pinch_filter_x.filter(raw_px, dt)
+                                pinch_prev_y = pinch_filter_y.filter(raw_py, dt)
+                                pos = get_cursor_pos()
+                                pinch_cursor_x, pinch_cursor_y = pos if pos is not None else (None, None)
+                                mouse_left_down()
+                                last_gesture_text = "Pinch -> HOLD LEFT CLICK (Drag)"
+                                last_gesture_until = now + 1.0
+                                print(last_gesture_text)
+                        else:
+                            if pinch_release_since is None:
+                                pinch_release_since = mono_now
+                            if (mono_now - pinch_release_since) >= PINCH_RELEASE_SEC:
+                                if (mono_now - last_click_time) >= 0.20:
+                                    send_mouse_click("left")
+                                    last_click_time = mono_now
+                                    last_gesture_text = "Index Pinch -> LEFT CLICK"
+                                    last_gesture_until = now + 0.9
+                                    print(last_gesture_text)
+                                pinch_tap_armed = False
+                                pinch_hand_label = None
+                                pinch_start = None
+                                pinch_release_since = None
+                                pinch_anchor_x = None
+                                pinch_anchor_y = None
+                    else:
+                        if pinch_hand is not None and (looking_at_screen or cursor_hand_label is not None) and mono_now >= alttab_cooldown_until:
+                            freeze_cursor = True
+                            pinch_miss_since = None
+                            if pinch_start is None:
+                                pinch_start = mono_now
+                                pinch_hand_label = pinch_hand["handed"]
+                            elif (mono_now - pinch_start) >= PINCH_HOLD_SEC:
+                                pinch_tap_armed = True
+                                pinch_hand_label = pinch_hand["handed"]
+                                pinch_release_since = None
+                                pinch_anchor_x = (pinch_hand["lm"][0].x + pinch_hand["lm"][9].x) * 0.5
+                                pinch_anchor_y = (pinch_hand["lm"][0].y + pinch_hand["lm"][9].y) * 0.5
+                        else:
+                            pinch_start = None
+                            pinch_miss_since = None
+                            if mid_pinch_armed:
+                                if mid_pinch_hand is not None:
+                                    mp_px = (mid_pinch_hand["lm"][0].x + mid_pinch_hand["lm"][9].x) * 0.5
+                                    mp_py = (mid_pinch_hand["lm"][0].y + mid_pinch_hand["lm"][9].y) * 0.5
+                                    mp_held = mono_now - (mid_pinch_start or mono_now)
+                                    mp_moved = math.hypot(mp_px - (mid_pinch_anchor_x or mp_px), mp_py - (mid_pinch_anchor_y or mp_py))
+                                    if mp_held > 0.65 or mp_moved >= 0.045:
+                                        mid_pinch_suppressed[mid_pinch_hand["handed"]] = True
+                                        mid_pinch_armed = False
+                                        mid_pinch_hand_label = None
+                                        mid_pinch_start = None
+                                        mid_pinch_release_since = None
+                                        mid_pinch_anchor_x = None
+                                        mid_pinch_anchor_y = None
+                                    else:
+                                        freeze_cursor = True
+                                        mid_pinch_release_since = None
+                                else:
+                                    freeze_cursor = True
+                                    if mid_pinch_release_since is None:
+                                        mid_pinch_release_since = mono_now
+                                    if (mono_now - mid_pinch_release_since) >= PINCH_RELEASE_SEC:
+                                        if (mono_now - last_click_time) >= 0.25:
+                                            send_mouse_click("right")
+                                            last_click_time = mono_now
+                                            last_gesture_text = "Middle Pinch -> RIGHT CLICK"
+                                            last_gesture_until = now + 0.9
+                                            print(last_gesture_text)
+                                        mid_pinch_armed = False
+                                        mid_pinch_hand_label = None
+                                        mid_pinch_start = None
+                                        mid_pinch_release_since = None
+                                        mid_pinch_anchor_x = None
+                                        mid_pinch_anchor_y = None
+                            elif mid_pinch_hand is not None and (looking_at_screen or cursor_hand_label is not None) and mono_now >= alttab_cooldown_until:
+                                mp_px = (mid_pinch_hand["lm"][0].x + mid_pinch_hand["lm"][9].x) * 0.5
+                                mp_py = (mid_pinch_hand["lm"][0].y + mid_pinch_hand["lm"][9].y) * 0.5
+                                mid_pinch_miss_since = None
+                                if mid_pinch_start is None:
+                                    freeze_cursor = True
+                                    mid_pinch_start = mono_now
+                                    mid_pinch_hand_label = mid_pinch_hand["handed"]
+                                    mid_pinch_anchor_x = mp_px
+                                    mid_pinch_anchor_y = mp_py
+                                else:
+                                    mp_moved = math.hypot(mp_px - (mid_pinch_anchor_x or mp_px), mp_py - (mid_pinch_anchor_y or mp_py))
+                                    if mp_moved >= 0.045:
+                                        mid_pinch_suppressed[mid_pinch_hand["handed"]] = True
+                                        mid_pinch_start = None
+                                        mid_pinch_hand_label = None
+                                        mid_pinch_anchor_x = None
+                                        mid_pinch_anchor_y = None
+                                    elif (mono_now - mid_pinch_start) >= MID_PINCH_HOLD_SEC:
+                                        freeze_cursor = True
+                                        mid_pinch_armed = True
+                                        mid_pinch_hand_label = mid_pinch_hand["handed"]
+                                        mid_pinch_release_since = None
+                                    else:
+                                        freeze_cursor = True
+                            else:
+                                mid_pinch_start = None
+                                mid_pinch_anchor_x = None
+                                mid_pinch_anchor_y = None
+
+                    fist_clutch = (not pinch_dragging) and any(hnd.get("closed_fist") for hnd in intent_hands)
+                    cursor_hand = None
+                    click_busy = bool(click_pose_samples) or ((mono_now - last_click_time) < 0.25)
+                    if (not fist_clutch) and not pinch_dragging and not pinch_tap_armed and not mid_pinch_armed and pinch_start is None and mid_pinch_start is None and looking_at_screen and mono_now >= alttab_cooldown_until:
+                        if cursor_hand_label is not None:
+                            cursor_candidate_label = None
+                            for hnd in intent_hands:
+                                if hnd["handed"] == cursor_hand_label and (hnd["pose"] == 1 or (hnd["i_up"] and not hnd["open_palm"])):
+                                    cursor_hand = hnd
+                                    break
+                            if cursor_hand is None and len(intent_hands) == 1 and (intent_hands[0]["pose"] == 1 or (intent_hands[0]["i_up"] and not intent_hands[0]["open_palm"])):
+                                cursor_hand = intent_hands[0]
+                                cursor_hand_label = cursor_hand["handed"]
+                        elif not click_busy:
+                            cand = next((hnd for hnd in intent_hands if hnd["pose"] == 1), None)
+                            if cand is not None:
+                                if cursor_candidate_label != cand["handed"]:
+                                    cursor_candidate_label = cand["handed"]
+                                    cursor_candidate_start = mono_now
+                                elif (mono_now - cursor_candidate_start) >= CURSOR_LOCK_HOLD_SEC:
+                                    cursor_hand = cand
+                                    cursor_hand_label = cand["handed"]
+                                    cursor_candidate_label = None
+                                    print(f"Cursor hand locked: {cursor_hand_label}")
+                            else:
+                                cursor_candidate_label = None
+
+                    if cursor_hand is not None or (fist_clutch and cursor_hand_label is not None):
                         last_cursor_hand_seen = mono_now
 
-                    # Clicks come from the OTHER hand when cursor hand is active, or any steady 2/3-finger hand
+                    # Clicks ONLY come from the OTHER hand while cursor hand is locked (never self-click or 1-hand casual click)
                     click_hand = None
-                    for hnd in intent_hands:
-                        if hnd is cursor_hand:
-                            continue
-                        if cursor_hand is not None and hnd["handed"] == cursor_hand_label:
-                            continue
-                        if cursor_hand is not None or hnd["pose"] in (2, 3) or (cursor_hand_label is not None and hnd["handed"] != cursor_hand_label):
+                    if not pinch_dragging and pinch_start is None and looking_at_screen and mono_now >= alttab_cooldown_until and cursor_hand_label is not None:
+                        for hnd in intent_hands:
+                            if hnd is cursor_hand or hnd["handed"] == cursor_hand_label:
+                                continue
                             click_hand = hnd
                             break
 
@@ -1499,19 +2339,116 @@ def main():
                         print(f"Cursor hand unlocked ({cursor_hand_label} idle)")
                         cursor_hand_label = None
                         cursor_candidate_label = None
+                        finger_zone = None
+                        side_neutral_tip_y = None
                         neutral_tilt_x = None
                         neutral_tilt_y = None
                         finger_zero_samples.clear()
 
-                    tilt_label = ""
-                    if looking_at_screen and mono_now >= alttab_cooldown_until:
+                    tilt_label = "FIST CLUTCH" if fist_clutch else ""
+                    if fist_clutch:
+                        freeze_cursor = True
+                    if (not looking_at_screen) or fist_clutch or pinch_dragging or pinch_tap_armed or mid_pinch_armed or pinch_start is not None or mid_pinch_start is not None:
+                        coast_vx_px = 0.0
+                        coast_vy_px = 0.0
+                        hand_cursor_prev_x = None
+                        hand_cursor_prev_y = None
+                        hand_cursor_px_x = None
+                        hand_cursor_px_y = None
+                        hand_cursor_filter_x.reset()
+                        hand_cursor_filter_y.reset()
+                    if (not fist_clutch) and not pinch_dragging and not pinch_tap_armed and not mid_pinch_armed and pinch_start is None and mid_pinch_start is None and looking_at_screen and mono_now >= alttab_cooldown_until:
                         if cursor_hand is not None:
+                            if finger_zone is None:
+                                palm_cx = (cursor_hand["lm"][0].x + cursor_hand["lm"][9].x) * 0.5
+                                finger_zone = classify_hand_zone(palm_cx, None)
+                                side_zone_enter_time = mono_now
+                                side_neutral_tip_y = cursor_hand["lm"][8].y if finger_zone != "CENTER_CURSOR" else None
+                                print(f"Finger zone locked: {finger_zone} (palm_x={palm_cx:.2f})")
                             raw_tx, raw_ty = finger_tilt_angles(cursor_hand["lm_3d"])
                             smooth_tx = cursor_filter_x.filter(raw_tx, dt)
                             smooth_ty = cursor_filter_y.filter(raw_ty, dt)
 
-                            if neutral_tilt_x is None or neutral_tilt_y is None:
-                                if abs(smooth_tx) <= 28.0 and abs(smooth_ty) <= 20.0:
+                            if CURSOR_MOVE_BY_HAND_POS and finger_zone == "CENTER_CURSOR":
+                                p2_cur = max(
+                                    math.hypot(cursor_hand["lm"][9].x - cursor_hand["lm"][0].x, cursor_hand["lm"][9].y - cursor_hand["lm"][0].y),
+                                    math.hypot(cursor_hand["lm"][17].x - cursor_hand["lm"][5].x, cursor_hand["lm"][17].y - cursor_hand["lm"][5].y) * 1.15,
+                                    1e-6,
+                                )
+                                idx_close = math.hypot(cursor_hand["lm"][4].x - cursor_hand["lm"][8].x, cursor_hand["lm"][4].y - cursor_hand["lm"][8].y) / p2_cur
+                                cur_lm3 = cursor_hand.get("lm_3d")
+                                if cur_lm3 is not None:
+                                    p3_cur = max(landmark_dist(cur_lm3[0], cur_lm3[9]), 1e-6)
+                                    idx_3d_close = landmark_dist(cur_lm3[4], cur_lm3[8]) / p3_cur
+                                    closing_pinch = (idx_close <= 0.28) and (idx_3d_close <= 0.65)
+                                else:
+                                    closing_pinch = (idx_close <= 0.28)
+                                palm_hx = (cursor_hand["lm"][0].x + cursor_hand["lm"][9].x) * 0.5
+                                palm_hy = (cursor_hand["lm"][0].y + cursor_hand["lm"][9].y) * 0.5
+                                raw_hx = 0.25 * palm_hx + 0.75 * cursor_hand["lm"][8].x
+                                raw_hy = 0.25 * palm_hy + 0.75 * cursor_hand["lm"][8].y
+                                sm_hx = hand_cursor_filter_x.filter(raw_hx, dt)
+                                sm_hy = hand_cursor_filter_y.filter(raw_hy, dt)
+                                if (not closing_pinch) and hand_cursor_prev_x is not None and hand_cursor_prev_y is not None:
+                                    dx_n = sm_hx - hand_cursor_prev_x
+                                    dy_n = sm_hy - hand_cursor_prev_y
+                                    dist_n = math.hypot(dx_n, dy_n)
+                                    speed_n = dist_n / max(dt, 1e-3)
+                                    accel_t = min(speed_n / HAND_TRACKPAD_SPEED_REF, 1.0)
+                                    gain = HAND_TRACKPAD_MIN_GAIN + (HAND_TRACKPAD_MAX_GAIN - HAND_TRACKPAD_MIN_GAIN) * (accel_t ** 1.15)
+                                    user32 = ctypes.windll.user32
+                                    sw = max(user32.GetSystemMetrics(0), 1)
+                                    sh = max(user32.GetSystemMetrics(1), 1)
+                                    hand_dx_px = dx_n * sw * gain
+                                    hand_dy_px = dy_n * sh * gain
+                                    coast_vx_px = hand_dx_px / max(dt, 1e-3)
+                                    coast_vy_px = hand_dy_px / max(dt, 1e-3)
+                                hand_cursor_prev_x, hand_cursor_prev_y = sm_hx, sm_hy
+                                tilt_label = "TRACKPAD"
+
+                            if finger_zone != "CENTER_CURSOR":
+                                freeze_cursor = True
+                                zone_tag = "VOLUME" if finger_zone == "LEFT_VOLUME" else "BRIGHT"
+                                if side_neutral_tip_y is None:
+                                    side_neutral_tip_y = cursor_hand["lm"][8].y
+                                tip_dy = cursor_hand["lm"][8].y - side_neutral_tip_y
+                                tip_prog = (abs(tip_dy) - SIDE_TIP_DEAD_Y) / SIDE_TIP_SPAN_Y if abs(tip_dy) > SIDE_TIP_DEAD_Y else 0.0
+                                tilt_prog = 0.0
+                                dy_deg = 0.0
+                                if neutral_tilt_y is not None:
+                                    dy_deg = smooth_ty - neutral_tilt_y
+                                    tilt_prog = (abs(dy_deg) - JOYSTICK_DEAD_Y_DEG) / JOYSTICK_SPAN_Y_DEG if abs(dy_deg) > JOYSTICK_DEAD_Y_DEG else 0.0
+                                if (mono_now - side_zone_enter_time) < SIDE_ZONE_DWELL_SEC:
+                                    tilt_label = f"{zone_tag} HOLD..."
+                                elif tilt_prog <= 0.0 and tip_prog <= 0.0:
+                                    tilt_label = f"{zone_tag} STILL"
+                                else:
+                                    if tip_prog >= tilt_prog:
+                                        up_dir = tip_dy < 0.0
+                                        progress = min(tip_prog, 1.0)
+                                    else:
+                                        up_dir = dy_deg < 0.0
+                                        progress = min(tilt_prog, 1.0)
+                                    interval = SIDE_MAX_INTERVAL_SEC - (SIDE_MAX_INTERVAL_SEC - SIDE_MIN_INTERVAL_SEC) * (progress ** 1.5)
+                                    dir_word = "UP" if up_dir else "DOWN"
+                                    tilt_label = f"{zone_tag} {dir_word}"
+                                    if (mono_now - last_side_step_time) >= interval:
+                                        last_side_step_time = mono_now
+                                        if finger_zone == "LEFT_VOLUME":
+                                            tap_key("vol_up" if up_dir else "vol_down", hold_sec=0.015)
+                                            last_gesture_text = f"Left Zone -> VOLUME {dir_word}"
+                                        else:
+                                            new_b = brightness_ctrl.adjust(BRIGHTNESS_STEP if up_dir else -BRIGHTNESS_STEP)
+                                            b_str = f"{new_b}%" if new_b is not None else dir_word
+                                            last_gesture_text = f"Right Zone -> BRIGHTNESS {b_str}"
+                                        last_gesture_until = now + 0.9
+                                        print(last_gesture_text)
+                            elif (not CURSOR_MOVE_BY_HAND_POS) and (neutral_tilt_x is None or neutral_tilt_y is None):
+                                if abs(smooth_tx) > 35.0 or abs(smooth_ty) > 35.0:
+                                    # User started already rotated -> anchor 180 deg = (0, 0) so cursor responds immediately
+                                    neutral_tilt_x = 0.0
+                                    neutral_tilt_y = 0.0
+                                else:
                                     finger_zero_samples.append((smooth_tx, smooth_ty))
                                     if len(finger_zero_samples) >= FINGER_ZERO_SAMPLES:
                                         xs = sorted(s[0] for s in finger_zero_samples)
@@ -1523,19 +2460,35 @@ def main():
                                             mid = len(xs) // 2
                                             neutral_tilt_x = xs[mid]
                                             neutral_tilt_y = ys[mid]
-                                else:
-                                    finger_zero_samples.clear()
-                                tilt_label = f"Hold 180d ({len(finger_zero_samples)}/{FINGER_ZERO_SAMPLES})"
-                            else:
+                                    tilt_label = f"Hold 180d ({len(finger_zero_samples)}/{FINGER_ZERO_SAMPLES})"
+                            if (not CURSOR_MOVE_BY_HAND_POS) and finger_zone == "CENTER_CURSOR" and neutral_tilt_x is not None and neutral_tilt_y is not None:
                                 dx_deg = smooth_tx - neutral_tilt_x
                                 dy_deg = smooth_ty - neutral_tilt_y
                                 target_cursor_vx = joystick_axis_velocity(dx_deg, JOYSTICK_DEAD_X_DEG, JOYSTICK_SPAN_X_DEG)
                                 target_cursor_vy = joystick_axis_velocity(dy_deg, JOYSTICK_DEAD_Y_DEG, JOYSTICK_SPAN_Y_DEG)
                                 state_tag = "STILL 180d" if (target_cursor_vx == 0.0 and target_cursor_vy == 0.0) else "Move"
                                 tilt_label = f"{state_tag} X:{dx_deg:+.0f} Y:{dy_deg:+.0f}"
+                        elif (not fist_clutch) and CURSOR_MOVE_BY_HAND_POS and finger_zone == "CENTER_CURSOR" and (mono_now - last_cursor_hand_seen) < 0.12:
+                            if math.hypot(coast_vx_px, coast_vy_px) >= 120.0:
+                                coast_vx_px *= 0.72
+                                coast_vy_px *= 0.72
+                                hand_dx_px = coast_vx_px * dt
+                                hand_dy_px = coast_vy_px * dt
+                        elif (mono_now - last_cursor_hand_seen) >= 0.65:
+                            coast_vx_px = 0.0
+                            coast_vy_px = 0.0
+                            hand_cursor_prev_x = None
+                            hand_cursor_prev_y = None
+                            hand_cursor_px_x = None
+                            hand_cursor_px_y = None
+                            hand_cursor_filter_x.reset()
+                            hand_cursor_filter_y.reset()
+                            if cursor_hand_label is None:
+                                finger_zone = None
+                                side_neutral_tip_y = None
 
                         # Settled-majority click state machine: one click per gesture raise, no release misfires
-                        if click_hand is not None and click_hand["pose"] in (2, 3):
+                        if ENABLE_TWO_HAND_FINGER_CLICKS and click_hand is not None and click_hand["pose"] in (2, 3):
                             cf = click_hand["pose"]
                             click_absent_since = None
                             if not click_session_locked:
@@ -1578,9 +2531,17 @@ def main():
                         click_pose_samples.clear()
                         click_session_locked = False
                         click_absent_since = None
-                    live_tilt_desc = tilt_label or "-"
+                    if not pinch_dragging:
+                        live_tilt_desc = tilt_label or "-"
 
-                    if show_preview:
+                    if show_preview and not pinch_dragging:
+                        lx = int(SIDE_ZONE_LEFT * w)
+                        rx = int(SIDE_ZONE_RIGHT * w)
+                        cv2.line(frame, (lx, 0), (lx, h), (70, 90, 120), 1)
+                        cv2.line(frame, (rx, 0), (rx, h), (70, 90, 120), 1)
+                        cv2.putText(frame, "VOL", (10, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (140, 200, 255), 1)
+                        cv2.putText(frame, "CURSOR", (lx + 10, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
+                        cv2.putText(frame, "BRIGHT", (rx + 10, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (140, 255, 200), 1)
                         for hnd in detected_hands:
                             pt_color = (128, 128, 128) if hnd["near_face"] else (255, 165, 0)
                             for pt in hnd["lm"]:
@@ -1651,13 +2612,51 @@ def main():
                     last_gesture_text = f"Alt+Tab selected ({alttab_step:+d})"
                     last_gesture_until = now + 1.2
                     print(last_gesture_text)
+                if pinch_dragging:
+                    mouse_left_up()
+                    pinch_dragging = False
+                    last_gesture_text = "Pinch released -> LEFT UP"
+                    last_gesture_until = now + 0.9
+                    print(last_gesture_text)
+                pinch_tap_armed = False
+                pinch_hand_label = None
+                pinch_start = None
+                pinch_release_since = None
+                pinch_anchor_x = None
+                pinch_anchor_y = None
+                pinch_prev_x = None
+                pinch_prev_y = None
+                pinch_cursor_x = None
+                pinch_cursor_y = None
+                pinch_filter_x.reset()
+                pinch_filter_y.reset()
+                mid_pinch_armed = False
+                mid_pinch_hand_label = None
+                mid_pinch_start = None
+                mid_pinch_release_since = None
+                mid_pinch_anchor_x = None
+                mid_pinch_anchor_y = None
+                mid_pinch_suppressed.clear()
+                mid_pinch_last_open.clear()
+                fist_clutch_active.clear()
                 hand_history.clear()
                 click_pose_samples.clear()
                 click_session_locked = False
                 click_absent_since = None
                 cursor_candidate_label = None
+                hand_pose_hist.clear()
+                finger_zone = None
+                side_neutral_tip_y = None
+                if (now - last_hand_seen) > 0.90:
+                    cursor_hand_label = None
                 cursor_filter_x.reset()
                 cursor_filter_y.reset()
+                coast_vx_px = 0.0
+                coast_vy_px = 0.0
+                hand_cursor_prev_x = None
+                hand_cursor_prev_y = None
+                hand_cursor_filter_x.reset()
+                hand_cursor_filter_y.reset()
                 if (now - last_hand_seen) > FINGER_RESET_AWAY_SEC:
                     neutral_tilt_x = None
                     neutral_tilt_y = None
@@ -1670,17 +2669,11 @@ def main():
                 cursor_px_x = None
                 cursor_px_y = None
             else:
-                c_rate = 10.0 if (abs(target_cursor_vx) + abs(target_cursor_vy)) > (abs(cursor_vx) + abs(cursor_vy)) else 14.0
-                c_blend = 1.0 - math.exp(-dt * c_rate)
-                cursor_vx += (target_cursor_vx - cursor_vx) * c_blend
-                cursor_vy += (target_cursor_vy - cursor_vy) * c_blend
+                c_blend = 1.0 - math.exp(-dt * 28.0)
+                cursor_vx = 0.0 if target_cursor_vx == 0.0 else cursor_vx + (target_cursor_vx - cursor_vx) * c_blend
+                cursor_vy = 0.0 if target_cursor_vy == 0.0 else cursor_vy + (target_cursor_vy - cursor_vy) * c_blend
 
-                if abs(cursor_vx) < 3.0 and target_cursor_vx == 0.0:
-                    cursor_vx = 0.0
-                if abs(cursor_vy) < 3.0 and target_cursor_vy == 0.0:
-                    cursor_vy = 0.0
-
-                if cursor_vx == 0.0 and cursor_vy == 0.0:
+                if cursor_vx == 0.0 and cursor_vy == 0.0 and hand_dx_px == 0.0 and hand_dy_px == 0.0:
                     cursor_px_x = None
                     cursor_px_y = None
                 else:
@@ -1689,8 +2682,8 @@ def main():
                         if pos is not None:
                             cursor_px_x, cursor_px_y = pos
                     if cursor_px_x is not None and cursor_px_y is not None:
-                        cursor_px_x += cursor_vx * dt
-                        cursor_px_y += cursor_vy * dt
+                        cursor_px_x += cursor_vx * dt + hand_dx_px
+                        cursor_px_y += cursor_vy * dt + hand_dy_px
                         cursor_px_x, cursor_px_y = set_cursor_pos(cursor_px_x, cursor_px_y)
 
             if looking_at_screen or hand_active:
@@ -1713,6 +2706,51 @@ def main():
                 if not handle_command(cmd, state):
                     running = False
                     break
+
+            if state["toggle_record"]:
+                state["toggle_record"] = False
+                if recorder.active:
+                    recorder.stop()
+                else:
+                    recorder.start(w, h, fps=20.0)
+
+            if recorder.active:
+                ts_wall = f"{time.strftime('%H:%M:%S')}.{int((now % 1.0) * 1000):03d}"
+                ev_text = last_gesture_text if (last_gesture_text and last_gesture_until != last_logged_until and now < last_gesture_until) else None
+                if ev_text is not None:
+                    last_logged_event = last_gesture_text
+                    last_logged_until = last_gesture_until
+                pinch_st = "DRAG" if pinch_dragging else "TAP_ARMED" if pinch_tap_armed else "MID_ARMED" if mid_pinch_armed else "IDLE"
+                rec_hands = []
+                if hand_has_landmarks and "detected_hands" in locals():
+                    for hd in detected_hands:
+                        lm_h = hd["lm"]
+                        p2_h = max(math.hypot(lm_h[9].x - lm_h[0].x, lm_h[9].y - lm_h[0].y), 1e-6)
+                        rec_hands.append({
+                            "handed": hd["handed"],
+                            "pose": hd["pose"],
+                            "gesture": hd["gesture_name"],
+                            "idx2": round(math.hypot(lm_h[4].x - lm_h[8].x, lm_h[4].y - lm_h[8].y) / p2_h, 2),
+                            "mid2": round(math.hypot(lm_h[4].x - lm_h[12].x, lm_h[4].y - lm_h[12].y) / p2_h, 2),
+                            "palm_x": round((lm_h[0].x + lm_h[9].x) * 0.5, 2),
+                            "palm_y": round((lm_h[0].y + lm_h[9].y) * 0.5, 2),
+                            "pinch": hd["pinching"],
+                            "mid_pinch": hd["mid_pinching"],
+                            "ignored": hd["near_face"],
+                        })
+                recorder.record(frame, ts_wall, mono_now, {
+                    "f": frame_index,
+                    "fps": round(fps_ema, 1),
+                    "eye": live_eye_label,
+                    "look": looking_at_screen,
+                    "hands": rec_hands,
+                    "cursor_hand": cursor_hand_label,
+                    "zone": finger_zone,
+                    "dx": round(hand_dx_px, 1),
+                    "dy": round(hand_dy_px, 1),
+                    "pinch_state": pinch_st,
+                    "event": ev_text,
+                })
 
             current_state = (
                 "PAUSED" if state["scroll_paused"]
@@ -1764,6 +2802,10 @@ def main():
     finally:
         if alttab_active:
             key_up("alt")
+        if pinch_dragging:
+            mouse_left_up()
+        recorder.stop()
+        brightness_ctrl.stop()
         hotkey_listener.stop()
         hand_executor.shutdown(wait=False)
         face_landmarker.close()

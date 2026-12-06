@@ -12,6 +12,7 @@ env/
 *.pdb
 *.task
 calibration.json
+recordings/
 
 # IDE / OS noise
 .vs/

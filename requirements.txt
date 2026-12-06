@@ -1,3 +1,4 @@
 opencv-python>=4.10.0
 mediapipe>=0.10.14
 numpy>=1.26.0
+pywin32>=306; sys_platform == "win32"

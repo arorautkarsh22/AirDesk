@@ -398,10 +398,10 @@ namespace AirDeskApp
                 ForeColor = Color.FromArgb(203, 213, 225),
                 Font = new Font("Segoe UI", 8.8f),
                 Text =
-                    "• 1 Finger (Index only): 180° joystick cursor\n" +
+                    "• 1 Finger (Center): 180° joystick cursor\n" +
+                    "• 1 Finger (Left / Right side): Volume / Brightness\n" +
                     "• Other Hand 2 / 3 (front or back): Left / Right Click\n" +
                     "• 5-Finger Open Palm + Rotate: Alt+Tab dial\n" +
-                    "   Close/drop palm to switch window\n" +
                     "• Hand on face/head: Auto-ignored (FACE_IGNORE)\n\n" +
                     "Global Hotkeys:\n" +
                     "• Ctrl+Alt+P Pause  |  Ctrl+Alt+V Preview\n" +
