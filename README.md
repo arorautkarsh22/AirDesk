@@ -211,9 +211,9 @@ Measured directly on the reference test machine:
 
 | Metric | Measured Result | Notes |
 | --- | --- | --- |
-| **Python Engine RAM (`python.exe`)** | **~524.2 MB** Working Set | Includes OpenCV, LiteRT/XNNPACK CPU runtime, and both loaded models |
-| **GUI Wrapper RAM (`AirDesk.exe`)** | **~44.8 MB** Working Set | Lightweight WinForms process with live `RichTextBox` console (capped at 1,500 lines) |
-| **Idle-Polling CPU Utilization** | **~5.4%** total system CPU | Lowered automatically via `10.0 FPS` idle sleep + strided face polling |
+| **Python Engine RAM (`python.exe`)** | **~471.9 MB** Working Set | Includes OpenCV, LiteRT/XNNPACK CPU runtime (`num_hands = 1`), `SessionRecorder`, and both loaded models |
+| **GUI Wrapper RAM (`AirDesk.exe`)** | **~55.8 MB** Working Set | Lightweight WinForms process with live `RichTextBox` console (capped at 1,500 lines) |
+| **CPU Utilization (`python.exe`)** | **~11.2%** total system CPU | Measured across 8 logical CPUs during active/idle polling (`HAND_IDLE_POLL_STRIDE = 1`, `IDLE_FPS = 10.0`) with `SessionRecorder` enabled |
 | **OS Scheduling Priority** | `BELOW_NORMAL_PRIORITY_CLASS` | Applied via Win32 `OpenProcess` / `SetPriorityClass` so foreground apps never stutter |
 
 ---
