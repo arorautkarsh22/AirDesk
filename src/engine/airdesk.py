@@ -31,7 +31,14 @@ import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions, vision
 import numpy as np
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+elif os.path.basename(_SCRIPT_DIR) == "engine" and os.path.basename(os.path.dirname(_SCRIPT_DIR)) == "src":
+    BASE_DIR = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", ".."))
+else:
+    BASE_DIR = _SCRIPT_DIR
+MODELS_DIR = os.path.join(BASE_DIR, "models")
 CALIBRATION_PATH = os.path.join(BASE_DIR, "calibration.json")
 FACE_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -258,12 +265,17 @@ def set_background_process_priority():
 
 
 def ensure_model(filename, url):
-    """Return local path to a MediaPipe .task model, downloading it if missing."""
-    path = os.path.join(BASE_DIR, filename)
-    if not os.path.exists(path):
-        print(f"Downloading {filename} model...")
-        urllib.request.urlretrieve(url, path)
-    return path
+    """Return local path to a MediaPipe .task model, checking models/ then root, downloading if missing."""
+    models_path = os.path.join(MODELS_DIR, filename)
+    root_path = os.path.join(BASE_DIR, filename)
+    if os.path.exists(models_path):
+        return models_path
+    if os.path.exists(root_path):
+        return root_path
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    print(f"Downloading {filename} model...")
+    urllib.request.urlretrieve(url, models_path)
+    return models_path
 
 
 def open_camera(camera_index=0):

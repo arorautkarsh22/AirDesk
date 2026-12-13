@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$ROOT"
 
 echo "Setting up AirDesk for macOS..."
 
@@ -16,27 +18,27 @@ fi
 
 source .venv-mac/bin/activate
 python3 -m pip install --upgrade pip
-pip install -r requirements-mac.txt
+pip install -r requirements/macos.txt
 
-# Optional: build macOS .icns icon from airdesk_icon.png
-if [ -f "airdesk_icon.png" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+# Optional: build macOS .icns icon from assets/airdesk_icon.png
+if [ -f "assets/airdesk_icon.png" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     ICONSET="AirDesk.iconset"
-    rm -rf "$ICONSET" AirDesk.icns
+    rm -rf "$ICONSET" assets/AirDesk.icns
     mkdir -p "$ICONSET"
     for sz in 16 32 128 256 512; do
-        sips -z "$sz" "$sz" airdesk_icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
-        sips -z "$((sz*2))" "$((sz*2))" airdesk_icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+        sips -z "$sz" "$sz" assets/airdesk_icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+        sips -z "$((sz*2))" "$((sz*2))" assets/airdesk_icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
     done
-    iconutil -c icns "$ICONSET" -o AirDesk.icns || true
+    iconutil -c icns "$ICONSET" -o assets/AirDesk.icns || true
     rm -rf "$ICONSET"
 fi
 
-# Create double-clickable launcher
+# Create double-clickable launcher at repo root
 cat > AirDesk.command <<'EOF'
 #!/usr/bin/env bash
 cd "$(dirname "$0")"
 source .venv-mac/bin/activate
-exec python3 airdesk_mac.py
+exec python3 src/gui/macos/airdesk_mac.py
 EOF
 chmod +x AirDesk.command
 

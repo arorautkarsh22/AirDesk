@@ -1,10 +1,11 @@
 $ErrorActionPreference = "Stop"
 
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 Set-Location $Root
 
 Write-Host "=== 1/4 Building AirDesk.exe GUI ==="
-powershell -ExecutionPolicy Bypass -File "$Root\build.ps1"
+powershell -ExecutionPolicy Bypass -File "$Root\scripts\windows\build.ps1"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== 2/4 Checking PyInstaller ==="
@@ -27,15 +28,27 @@ $PyArgs = @(
     "--onefile",
     "--console",
     "--name", "airdesk_engine",
-    "--collect-all", "mediapipe",
-    "--collect-all", "cv2",
+    "--paths", "src/engine",
+    "--collect-data", "mediapipe",
+    "--collect-binaries", "mediapipe",
+    "--collect-submodules", "mediapipe.tasks",
+    "--hidden-import", "cv2",
+    "--hidden-import", "numpy",
     "--hidden-import", "win32com.client",
-    "--hidden-import", "pythoncom"
+    "--hidden-import", "pythoncom",
+    "--exclude-module", "torch",
+    "--exclude-module", "torchvision",
+    "--exclude-module", "torchaudio",
+    "--exclude-module", "matplotlib",
+    "--exclude-module", "scipy",
+    "--exclude-module", "pandas",
+    "--exclude-module", "tkinter",
+    "--exclude-module", "pytest"
 )
-if (Test-Path "airdesk.ico") {
-    $PyArgs += @("--icon", "airdesk.ico")
+if (Test-Path "assets\airdesk.ico") {
+    $PyArgs += @("--icon", "assets\airdesk.ico")
 }
-$PyArgs += "airdesk.py"
+$PyArgs += "src\engine\airdesk.py"
 
 python @PyArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -45,13 +58,18 @@ $OutDir = Join-Path $Root "dist\AirDesk-Windows"
 $ZipPath = Join-Path $Root "dist\AirDesk-Windows.zip"
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+New-Item -ItemType Directory -Path "$OutDir\models" -Force | Out-Null
 
 Copy-Item "$Root\AirDesk.exe" "$OutDir\" -Force
 Copy-Item "$Root\dist\airdesk_engine.exe" "$OutDir\" -Force
-foreach ($asset in @("airdesk.ico", "airdesk_icon.png", "face_landmarker.task", "hand_landmarker.task", "README.md")) {
+foreach ($asset in @("assets\airdesk.ico", "assets\airdesk_icon.png", "README.md")) {
     if (Test-Path "$Root\$asset") {
         Copy-Item "$Root\$asset" "$OutDir\" -Force
+    }
+}
+foreach ($model in @("models\face_landmarker.task", "models\hand_landmarker.task")) {
+    if (Test-Path "$Root\$model") {
+        Copy-Item "$Root\$model" "$OutDir\models\" -Force
     }
 }
 

@@ -13,7 +13,13 @@ import time
 import tkinter as tk
 from tkinter import scrolledtext
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+elif os.path.basename(_SCRIPT_DIR) == "macos" and os.path.basename(os.path.dirname(_SCRIPT_DIR)) == "gui":
+    BASE_DIR = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", "..", ".."))
+else:
+    BASE_DIR = _SCRIPT_DIR
 
 BG_ROOT = "#0B0B0D"
 BG_SIDEBAR = "#111114"
@@ -56,15 +62,21 @@ class AirDeskMacApp(tk.Tk):
         self.after(100, self._poll_engine_output)
 
     def _load_icon(self):
-        icon_path = os.path.join(BASE_DIR, "airdesk_icon.png")
-        if os.path.exists(icon_path):
-            try:
-                self._icon_img = tk.PhotoImage(file=icon_path)
-                self.iconphoto(True, self._icon_img)
-            except Exception:
-                self._icon_img = None
-        else:
-            self._icon_img = None
+        candidates = [
+            os.path.join(BASE_DIR, "assets", "airdesk_icon.png"),
+            os.path.join(BASE_DIR, "airdesk_icon.png"),
+        ]
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            candidates.insert(0, os.path.join(sys._MEIPASS, "airdesk_icon.png"))
+        for icon_path in candidates:
+            if os.path.exists(icon_path):
+                try:
+                    self._icon_img = tk.PhotoImage(file=icon_path)
+                    self.iconphoto(True, self._icon_img)
+                    return
+                except Exception:
+                    pass
+        self._icon_img = None
 
     def _build_ui(self):
         # Top bar
@@ -397,8 +409,14 @@ class AirDeskMacApp(tk.Tk):
             os.startfile(rec_dir)
 
     def _start_engine(self):
-        script = os.path.join(BASE_DIR, "airdesk.py")
-        if not os.path.exists(script):
+        script_candidates = [
+            os.path.join(BASE_DIR, "src", "engine", "airdesk.py"),
+            os.path.join(BASE_DIR, "airdesk.py"),
+        ]
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            script_candidates.insert(0, os.path.join(sys._MEIPASS, "airdesk.py"))
+        script = next((p for p in script_candidates if os.path.exists(p)), None)
+        if script is None:
             self._log("ERROR: airdesk.py not found.\n")
             return
         cmd = [sys.executable, "-u", script, "--background", "--control-stdin", "--status-stdout"]

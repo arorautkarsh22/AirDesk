@@ -6,6 +6,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -17,9 +20,9 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements/windows.txt pyinstaller
       - name: Build Windows package
-        run: powershell -ExecutionPolicy Bypass -File .\build_package_win.ps1
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\windows\build_package.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: AirDesk-Windows
@@ -34,9 +37,25 @@ jobs:
           python-version: "3.12"
       - name: Build macOS package
         run: |
-          chmod +x build_package_mac.sh
-          ./build_package_mac.sh
+          chmod +x scripts/macos/build_package.sh
+          ./scripts/macos/build_package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: AirDesk-macOS
           path: dist/AirDesk-macOS.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release with Windows & macOS packages
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/AirDesk-Windows/AirDesk-Windows.zip
+            artifacts/AirDesk-macOS/AirDesk-macOS.zip
+          generate_release_notes: true

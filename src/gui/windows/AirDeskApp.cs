@@ -1736,9 +1736,12 @@ namespace AirDeskApp
                 string dir = roots[i];
                 for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(dir); depth++)
                 {
-                    string candidate = Path.Combine(dir, "airdesk.py");
-                    if (File.Exists(candidate))
-                        return candidate;
+                    string structured = Path.Combine(dir, @"src\engine\airdesk.py");
+                    if (File.Exists(structured))
+                        return structured;
+                    string flat = Path.Combine(dir, "airdesk.py");
+                    if (File.Exists(flat))
+                        return flat;
                     DirectoryInfo parent = Directory.GetParent(dir);
                     dir = parent != null ? parent.FullName : null;
                 }
@@ -1754,15 +1757,21 @@ namespace AirDeskApp
 
             if (!string.IsNullOrEmpty(scriptDir))
             {
-                string[] venvCandidates = new string[]
+                string searchDir = scriptDir;
+                for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(searchDir); depth++)
                 {
-                    Path.Combine(scriptDir, @".venv\Scripts\python.exe"),
-                    Path.Combine(scriptDir, @"venv\Scripts\python.exe")
-                };
-                for (int i = 0; i < venvCandidates.Length; i++)
-                {
-                    if (File.Exists(venvCandidates[i]))
-                        return venvCandidates[i];
+                    string[] venvCandidates = new string[]
+                    {
+                        Path.Combine(searchDir, @".venv\Scripts\python.exe"),
+                        Path.Combine(searchDir, @"venv\Scripts\python.exe")
+                    };
+                    for (int i = 0; i < venvCandidates.Length; i++)
+                    {
+                        if (File.Exists(venvCandidates[i]))
+                            return venvCandidates[i];
+                    }
+                    DirectoryInfo parent = Directory.GetParent(searchDir);
+                    searchDir = parent != null ? parent.FullName : null;
                 }
             }
 
@@ -1850,7 +1859,7 @@ namespace AirDeskApp
                 {
                     FileName = pythonExe,
                     Arguments = string.Format("-u \"{0}\" --background --control-stdin", scriptPath),
-                    WorkingDirectory = scriptDir,
+                    WorkingDirectory = Directory.Exists(Path.Combine(baseDir, "src")) ? baseDir : scriptDir,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardInput = true,

@@ -15,8 +15,11 @@ env/
 dist/
 build/
 .venv-mac/
-AirDesk.icns
+assets/AirDesk.icns
+assets/airdesk logo.png
 AirDesk.command
+models/
+_scratch/
 calibration.json
 recordings/
 .ov_cache/
