@@ -4,6 +4,7 @@ Matches the monochrome obsidian dark UI of AirDesk.exe and communicates with
 airdesk.py over stdin/stdout using the exact same command & telemetry protocol.
 """
 
+import math
 import os
 import queue
 import subprocess
@@ -35,6 +36,241 @@ COLOR_OK = "#4ADE80"
 COLOR_ERR = "#F87171"
 
 
+def _lerp(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return a + (b - a) * t
+
+
+def _rot(px, py, angle):
+    c = math.cos(angle)
+    s = math.sin(angle)
+    return px * c - py * s, px * s + py * c
+
+
+class GestureAnimCanvas(tk.Canvas):
+    """Monochrome articulated 2D gesture animations for the Usage Guide."""
+
+    def __init__(self, parent, kind, height=104):
+        super().__init__(
+            parent,
+            height=height,
+            bg="#0E0E11",
+            highlightbackground="#222227",
+            highlightthickness=1,
+            bd=0,
+        )
+        self._kind = kind
+        self._phase = 0.0
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def advance(self, dt):
+        self._phase = (self._phase + dt) % 6.0
+        self._draw()
+
+    def _draw_hand(self, cx, cy, scale, rot_rad, curls, bone="#B6B6BE", accent="#FFFFFF", hi_mask=0):
+        palm_local = [
+            (-12 * scale, 16 * scale),
+            (12 * scale, 16 * scale),
+            (16 * scale, -4 * scale),
+            (6 * scale, -11 * scale),
+            (-7 * scale, -11 * scale),
+            (-16 * scale, -4 * scale),
+        ]
+        palm_pts = []
+        for x, y in palm_local:
+            rx, ry = _rot(x, y, rot_rad)
+            palm_pts.extend([cx + rx, cy + ry])
+        self.create_polygon(palm_pts, fill="#1E1E24", outline=bone, width=1.4)
+
+        # Wrist stubs
+        for x0, y0, x1, y1 in [(-9, 16, -8, 25), (9, 16, 8, 25)]:
+            a0, b0 = _rot(x0 * scale, y0 * scale, rot_rad)
+            a1, b1 = _rot(x1 * scale, y1 * scale, rot_rad)
+            self.create_line(cx + a0, cy + b0, cx + a1, cy + b1, fill="#484852", width=1.2)
+
+        bases = [(-14, 6), (-10, -10), (-2, -11), (6, -10), (13, -7)]
+        angles = [-0.78, -0.14, 0.0, 0.14, 0.30]
+        seg1 = [10.0, 11.0, 12.5, 11.0, 8.5]
+        seg2 = [9.0, 10.0, 11.0, 9.5, 7.0]
+
+        index_tip = (cx, cy)
+        for f in range(5):
+            curl = max(0.0, min(1.0, curls[f]))
+            d = angles[f]
+            l1 = seg1[f] * scale * (1.0 - 0.58 * curl)
+            l2 = seg2[f] * scale * (1.0 - 0.80 * curl)
+            bend = curl * 0.85 if f == 0 else -curl * 0.08
+            p0x, p0y = bases[f][0] * scale, bases[f][1] * scale
+            p1x = p0x + math.sin(d + bend) * l1
+            p1y = p0y - math.cos(d + bend) * l1
+            p2x = p1x + math.sin(d + bend * 1.4) * l2
+            p2y = p1y - math.cos(d + bend * 1.4) * l2
+            if curl > 0.55 and f > 0:
+                p2y += (curl - 0.55) * 14.0 * scale
+
+            w0 = _rot(p0x, p0y, rot_rad)
+            w1 = _rot(p1x, p1y, rot_rad)
+            w2 = _rot(p2x, p2y, rot_rad)
+            s0 = (cx + w0[0], cy + w0[1])
+            s1 = (cx + w1[0], cy + w1[1])
+            s2 = (cx + w2[0], cy + w2[1])
+
+            hi = bool(hi_mask & (1 << f))
+            col = accent if hi else bone
+            w = (2.8 if hi else 2.2) * max(0.85, scale)
+            self.create_line(s0[0], s0[1], s1[0], s1[1], fill=col, width=w, capstyle=tk.ROUND)
+            self.create_line(s1[0], s1[1], s2[0], s2[1], fill=col, width=w, capstyle=tk.ROUND)
+            tr = (3.0 if hi else 2.2) * max(0.85, scale)
+            self.create_oval(s2[0] - tr, s2[1] - tr, s2[0] + tr, s2[1] + tr, fill=col, outline="")
+            if f == 1:
+                index_tip = s2
+        return index_tip
+
+    def _draw_pinch_side_hand(self, cx, cy, scale, idx_pinch, mid_pinch, active_col):
+        palm = [
+            cx - 28 * scale, cy + 16 * scale,
+            cx - 6 * scale, cy + 18 * scale,
+            cx + 2 * scale, cy + 2 * scale,
+            cx - 6 * scale, cy - 12 * scale,
+            cx - 26 * scale, cy - 4 * scale,
+        ]
+        self.create_polygon(palm, fill="#1E1E24", outline="#BEBEC6", width=1.4)
+        bone = "#B4B4BC"
+        meet_x = cx + 22 * scale
+        meet_y = cy - 4 * scale
+        p_amt = max(idx_pinch, mid_pinch)
+
+        t0 = (cx - 8 * scale, cy + 14 * scale)
+        t1 = (cx + 8 * scale, cy + _lerp(16, 6, p_amt) * scale)
+        t2 = (meet_x, cy + _lerp(14, 0, p_amt) * scale)
+
+        i0 = (cx - 4 * scale, cy - 9 * scale)
+        i1 = (cx + 12 * scale, cy + _lerp(-18, -12, idx_pinch) * scale)
+        i2 = (meet_x, cy + _lerp(-22, -3, idx_pinch) * scale)
+
+        m0 = (cx - 1 * scale, cy - 4 * scale)
+        m1 = (cx + 14 * scale, cy + _lerp(-12, -9, mid_pinch) * scale)
+        m2 = (meet_x + 2 * scale, cy + _lerp(-14, -3, mid_pinch) * scale)
+
+        i_col = active_col if idx_pinch > 0.25 else bone
+        m_col = active_col if mid_pinch > 0.25 else "#787882"
+        t_col = active_col if p_amt > 0.25 else bone
+
+        self.create_line(*m0, *m1, *m2, fill=m_col, width=2.2, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        self.create_line(*i0, *i1, *i2, fill=i_col, width=2.4, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        self.create_line(*t0, *t1, *t2, fill=t_col, width=2.6, capstyle=tk.ROUND, joinstyle=tk.ROUND)
+        for pt, col, r in [(t2, t_col, 3.0), (i2, i_col, 3.0), (m2, m_col, 2.6)]:
+            self.create_oval(pt[0] - r, pt[1] - r, pt[0] + r, pt[1] + r, fill=col, outline="")
+        if p_amt > 0.78:
+            rr = 7.0 + (p_amt - 0.78) * 34.0
+            self.create_oval(meet_x - rr, meet_y - rr, meet_x + rr, meet_y + rr, outline=active_col, width=1.5)
+
+    def _draw_caption(self, text, h):
+        self.create_text(10, h - 10, anchor=tk.W, text=text, fill="#84848C", font=("Helvetica", 8, "bold"))
+
+    def _draw(self):
+        self.delete("all")
+        w = max(self.winfo_width(), 240)
+        h = max(self.winfo_height(), 96)
+        cx, cy = w * 0.5, h * 0.46
+        t = self._phase
+
+        if self._kind == "gaze":
+            ex, ey = cx - 56, cy
+            look = math.sin(t * math.pi * 0.5)
+            iris_y = ey + look * 7.0
+            lid = abs(math.cos(((t - 4.35) / 0.30) * math.pi)) if 4.35 < t < 4.65 else 1.0
+            eye_h = max(3.0, 26.0 * lid)
+            self.create_oval(ex - 28, ey - eye_h * 0.5, ex + 28, ey + eye_h * 0.5, outline="#CDCDD4", width=1.6)
+            if lid > 0.35:
+                self.create_oval(ex - 6, iris_y - 6, ex + 6, iris_y + 6, fill="#FFFFFF", outline="")
+                self.create_oval(ex - 2.5, iris_y - 2.5, ex + 2.5, iris_y + 2.5, fill="#0E0E11", outline="")
+            self.create_line(ex + 38, ey, ex + 64, ey, fill="#5A5A62", width=1.2)
+            px, py = cx + 22, cy - 26
+            self.create_rectangle(px, py, px + 64, py + 52, outline="#34343C", width=1)
+            offset = -look * 10.0
+            for i in range(-1, 6):
+                ly = py + 8 + i * 10 + offset
+                if py + 3 <= ly <= py + 47:
+                    lw = 34 if i % 3 == 0 else 48
+                    self.create_rectangle(px + 8, ly, px + 8 + lw, ly + 3, fill="#BEBEC6", outline="")
+            cap = (
+                "BLINK  ->  SCROLL ROLLBACK"
+                if lid <= 0.35
+                else ("LOOK UP  ->  SCROLL UP" if look < -0.35 else ("LOOK DOWN  ->  SCROLL DOWN" if look > 0.35 else "CENTER  ->  DEADZONE"))
+            )
+            self._draw_caption(cap, h)
+        elif self._kind == "cursor":
+            bx, by, bw, bh = cx - 96, cy - 30, 192, 58
+            self.create_rectangle(bx, by, bx + bw, by + bh, outline="#3A3A42", dash=(4, 3), width=1)
+            clutch = t >= 3.4
+            curl = min(1.0, (t - 3.4) / 0.35) if clutch else 0.0
+            st = 3.4 if clutch else t
+            cur_x = bx + 38 + (0.5 + 0.5 * math.sin(st * 1.85)) * (bw - 76)
+            cur_y = by + 16 + (0.5 + 0.5 * math.cos(st * 1.35)) * 22
+            hx = cur_x + ((t - 3.4) * 18.0 if clutch else 0.0)
+            hy = cur_y + 20
+            tip = self._draw_hand(
+                hx, hy, 0.80,
+                0.14 if clutch else math.sin(st * 1.85) * 0.12,
+                [0.75, curl, 0.95, 0.95, 0.95],
+                accent="#F59E0B" if clutch else "#FFFFFF",
+                hi_mask=0 if clutch else 2,
+            )
+            dx, dy = (cur_x, cur_y) if clutch else tip
+            if clutch:
+                pr = 9 + (math.sin(t * 9.0) * 0.5 + 0.5) * 4.0
+                self.create_oval(dx - pr, dy - pr, dx + pr, dy + pr, outline="#F59E0B", width=1.5)
+            self.create_oval(dx - 3.5, dy - 3.5, dx + 3.5, dy + 3.5, fill="#F59E0B" if clutch else "#FFFFFF", outline="")
+            self._draw_caption("CLOSED FIST  ->  CURSOR FROZEN" if clutch else "POINT INDEX FINGER  ->  MOVE CURSOR", h)
+        elif self._kind == "pinch":
+            is_drag = 1.8 <= t < 4.0
+            is_right = t >= 4.0
+            idx_p = 0.0
+            mid_p = 0.0
+            sx = 0.0
+            if not is_drag and not is_right:
+                idx_p = max(0.0, math.sin(t * math.pi * 1.1)) ** 1.6
+            elif is_drag:
+                idx_p = 1.0
+                sx = ((t - 1.8) / 2.2) * 56.0 - 28.0
+            else:
+                mid_p = max(0.0, math.sin((t - 4.0) * math.pi)) ** 1.6
+            if is_drag:
+                self.create_rectangle(cx + sx + 18, cy - 14, cx + sx + 40, cy + 8, fill="#282830", outline="#FFFFFF", width=1.2)
+            self._draw_pinch_side_hand(cx + sx - 6, cy + 2, 1.0, idx_p, mid_p, "#38BDF8" if is_right else "#FFFFFF")
+            cap = (
+                "THUMB + MIDDLE PINCH  ->  RIGHT CLICK"
+                if is_right
+                else ("PINCH HOLD + MOVE  ->  1:1 DRAG" if is_drag else "THUMB + INDEX PINCH  ->  LEFT CLICK")
+            )
+            self._draw_caption(cap, h)
+        else:
+            do_vol = t < 2.0
+            do_bri = 2.0 <= t < 4.0
+            vf = (0.25 + 0.65 * (0.5 + 0.5 * math.sin(t * math.pi))) if do_vol else 0.55
+            bf = (0.25 + 0.65 * (0.5 + 0.5 * math.sin((t - 2.0) * math.pi))) if do_bri else 0.55
+            # Mini vertical bars
+            for bx, frac, col in [(18, vf, "#FFFFFF" if do_vol else "#5F5F68"), (w - 27, bf, "#FFFFFF" if do_bri else "#5F5F68")]:
+                self.create_rectangle(bx, cy - 26, bx + 9, cy + 18, fill="#1C1C20", outline="")
+                fh = 44 * frac
+                self.create_rectangle(bx, cy + 18 - fh, bx + 9, cy + 18, fill=col, outline="")
+            if do_vol:
+                self._draw_hand(60, cy + 12 - vf * 22, 0.70, 0.0, [0.05, 0, 0, 0, 0], bone="#D7D7DE", hi_mask=31)
+            elif do_bri:
+                self._draw_hand(w - 60, cy + 12 - bf * 22, 0.70, 0.0, [0.05, 0, 0, 0, 0], bone="#D7D7DE", hi_mask=31)
+            else:
+                rot = math.sin((t - 4.0) * math.pi) * 0.78
+                self.create_arc(cx - 34, cy - 32, cx + 34, cy + 36, start=20, extent=140, style=tk.ARC, outline="#3E3E48", dash=(2, 3), width=1.3)
+                self._draw_hand(cx, cy + 6, 0.78, rot, [0.05, 0, 0, 0, 0], bone="#D7D7DE", hi_mask=31)
+            cap = (
+                "LEFT EDGE HAND UP/DOWN  ->  VOLUME"
+                if do_vol
+                else ("RIGHT EDGE HAND UP/DOWN  ->  BRIGHTNESS" if do_bri else "OPEN 5-FINGER PALM ROTATE  ->  CMD+TAB")
+            )
+            self._draw_caption(cap, h)
+
+
 class AirDeskMacApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -53,6 +289,8 @@ class AirDeskMacApp(tk.Tk):
         self._camera_released = False
         self._record_on = True
         self._res_after_id = None
+        self._anim_after_id = None
+        self._gesture_canvases = []
         self._start_ts = time.time()
 
         self._load_icon()
@@ -262,20 +500,23 @@ class AirDeskMacApp(tk.Tk):
         ).pack(anchor=tk.W, pady=(2, 16))
 
         items = [
-            ("Eye Gaze Scrolling", "Look toward top or bottom of your monitor to scroll smoothly.\nToggle Reading Mode anytime to enable or fully stop face tracking."),
-            ("Direct Cursor & Fist Clutch", "Point 1 index finger to move the cursor directly.\nClose your hand into a fist to freeze the cursor and reposition."),
-            ("Pinch Clicking & Drag", "Thumb + Index pinch tap: Left Click.\nThumb + Index hold & move: 1:1 Drag.\nThumb + Middle pinch: Right Click."),
-            ("Side Zones & Cmd+Tab", "Left edge hand up/down: Volume.\nRight edge hand up/down: Brightness (requires 'brightness' CLI).\n5-Finger Open Palm + Rotate: Cmd+Tab app switcher."),
+            ("Eye Gaze Scrolling", "gaze", "Look toward top or bottom of your monitor to scroll smoothly.\nToggle Reading Mode anytime to enable or fully stop face tracking."),
+            ("Direct Cursor & Fist Clutch", "cursor", "Point 1 index finger to move the cursor directly.\nClose your hand into a fist to freeze the cursor and reposition."),
+            ("Pinch Clicking & Drag", "pinch", "Thumb + Index pinch tap: Left Click.\nThumb + Index hold & move: 1:1 Drag.\nThumb + Middle pinch: Right Click."),
+            ("Side Zones & Cmd+Tab", "zones", "Left edge hand up/down: Volume.\nRight edge hand up/down: Brightness (requires 'brightness' CLI).\n5-Finger Open Palm + Rotate: Cmd+Tab app switcher."),
         ]
         grid = tk.Frame(p, bg=BG_ROOT)
         grid.pack(fill=tk.BOTH, expand=True)
         grid.columnconfigure(0, weight=1)
         grid.columnconfigure(1, weight=1)
-        for idx, (title, body) in enumerate(items):
+        for idx, (title, kind, body) in enumerate(items):
             c = self._card(grid, title)
             c.grid(row=idx // 2, column=idx % 2, sticky="nsew", padx=(0 if idx % 2 == 0 else 7, 7 if idx % 2 == 0 else 0), pady=(0, 12))
-            tk.Label(c, text=body, justify=tk.LEFT, bg=BG_CARD, fg=TEXT_MUTED, font=("Helvetica", 11)).pack(
-                anchor=tk.W, padx=16, pady=14
+            canvas = GestureAnimCanvas(c, kind, height=104)
+            canvas.pack(fill=tk.X, padx=16, pady=(12, 8))
+            self._gesture_canvases.append(canvas)
+            tk.Label(c, text=body, justify=tk.LEFT, bg=BG_CARD, fg=TEXT_MUTED, font=("Helvetica", 10)).pack(
+                anchor=tk.W, padx=16, pady=(0, 14)
             )
         return p
 
@@ -370,6 +611,21 @@ class AirDeskMacApp(tk.Tk):
         elif self._res_after_id is not None:
             self.after_cancel(self._res_after_id)
             self._res_after_id = None
+
+        if name == "Usage Guide":
+            if self._anim_after_id is None:
+                self._tick_animations()
+        elif self._anim_after_id is not None:
+            self.after_cancel(self._anim_after_id)
+            self._anim_after_id = None
+
+    def _tick_animations(self):
+        if self._active_tab != "Usage Guide":
+            self._anim_after_id = None
+            return
+        for c in self._gesture_canvases:
+            c.advance(0.033)
+        self._anim_after_id = self.after(33, self._tick_animations)
 
     def _sample_resources(self):
         if self._active_tab != "Resources":
@@ -531,6 +787,8 @@ class AirDeskMacApp(tk.Tk):
     def _on_close(self):
         if self._res_after_id is not None:
             self.after_cancel(self._res_after_id)
+        if self._anim_after_id is not None:
+            self.after_cancel(self._anim_after_id)
         self._stop_engine()
         self.destroy()
 
