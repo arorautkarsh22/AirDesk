@@ -1807,35 +1807,57 @@ namespace AirDeskApp
 
         private void StartEngine()
         {
-            string scriptPath = ResolveScriptPath();
-            if (scriptPath == null)
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string bundledEngine = Path.Combine(baseDir, "airdesk_engine.exe");
+            ProcessStartInfo psi;
+
+            if (File.Exists(bundledEngine))
             {
-                UpdateStatus("MISSING SCRIPT");
-                AppendConsole("ERROR: Could not find airdesk.py next to AirDesk.exe or in current directory.", Color.FromArgb(248, 113, 113));
-                MessageBox.Show(
-                    "Could not find airdesk.py next to AirDesk.exe or in the working directory.",
-                    "AirDesk",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error
-                );
-                return;
+                AppendConsole(string.Format("[SYS] Launching bundled engine: \"{0}\" --background --control-stdin", bundledEngine), Color.FromArgb(56, 189, 248));
+                psi = new ProcessStartInfo
+                {
+                    FileName = bundledEngine,
+                    Arguments = "--background --control-stdin",
+                    WorkingDirectory = baseDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
             }
-
-            string scriptDir = Path.GetDirectoryName(scriptPath);
-            string pythonExe = ResolvePythonExe(scriptDir);
-            AppendConsole(string.Format("[SYS] Launching: \"{0}\" -u \"{1}\" --background --control-stdin", pythonExe, scriptPath), Color.FromArgb(56, 189, 248));
-
-            var psi = new ProcessStartInfo
+            else
             {
-                FileName = pythonExe,
-                Arguments = string.Format("-u \"{0}\" --background --control-stdin", scriptPath),
-                WorkingDirectory = Path.GetDirectoryName(scriptPath),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
+                string scriptPath = ResolveScriptPath();
+                if (scriptPath == null)
+                {
+                    UpdateStatus("MISSING SCRIPT");
+                    AppendConsole("ERROR: Could not find airdesk_engine.exe or airdesk.py next to AirDesk.exe.", Color.FromArgb(248, 113, 113));
+                    MessageBox.Show(
+                        "Could not find airdesk_engine.exe or airdesk.py next to AirDesk.exe or in the working directory.",
+                        "AirDesk",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                    return;
+                }
+
+                string scriptDir = Path.GetDirectoryName(scriptPath);
+                string pythonExe = ResolvePythonExe(scriptDir);
+                AppendConsole(string.Format("[SYS] Launching: \"{0}\" -u \"{1}\" --background --control-stdin", pythonExe, scriptPath), Color.FromArgb(56, 189, 248));
+
+                psi = new ProcessStartInfo
+                {
+                    FileName = pythonExe,
+                    Arguments = string.Format("-u \"{0}\" --background --control-stdin", scriptPath),
+                    WorkingDirectory = scriptDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+            }
 
             _engineProcess = new Process { StartInfo = psi, EnableRaisingEvents = true };
             _engineProcess.OutputDataReceived += (s, e) =>

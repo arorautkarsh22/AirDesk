@@ -11,6 +11,12 @@ env/
 *.exe
 *.pdb
 *.task
+*.spec
+dist/
+build/
+.venv-mac/
+AirDesk.icns
+AirDesk.command
 calibration.json
 recordings/
 .ov_cache/
