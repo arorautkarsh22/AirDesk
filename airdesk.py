@@ -2,15 +2,29 @@ import argparse
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
-from ctypes import wintypes
 import json
 import math
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
 import urllib.request
+
+IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
+
+if IS_WINDOWS:
+    from ctypes import wintypes
+
+if IS_MACOS:
+    try:
+        import Quartz
+    except ImportError:
+        Quartz = None
+else:
+    Quartz = None
 
 import cv2
 import mediapipe as mp
@@ -25,7 +39,7 @@ FACE_MODEL_URL = (
 )
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
-    "hand_landmarker/hand_landmarker/float16/1/hand_lask"
+    "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 )
 
 WINDOW_NAME = "AirDesk Camera Preview"
@@ -38,7 +52,7 @@ EYE_LANDMARKS = (
 
 # Hand landmark indices for finger counting: (label, tip, dip, pip, mcp)
 FINGER_LANDMARKS = (
-    ("I", 8, 7, 6, 5),     # Indexndmarker.ta
+    ("I", 8, 7, 6, 5),     # Index
     ("M", 12, 11, 10, 9),  # Middle
     ("R", 16, 15, 14, 13), # Ring
     ("P", 20, 19, 18, 17), # Pinky
@@ -158,9 +172,14 @@ FINGER_RESET_AWAY_SEC = 3.0               # Re-zero neutral finger angle if away
 CURSOR_UNLOCK_SEC = 1.2                   # Unlock cursor hand role if pose=1 absent this long
 CURSOR_LOCK_HOLD_SEC = 0.12               # Hold 1 finger briefly before locking cursor role
 MAX_CURSOR_PX_PER_SEC = 360.0             # Controlled linear px/sec (bypassing Windows mouse acceleration)
-# Trackpad-style hand cursor (speed-adaptive gain; set False to restore finger-tilt joystick)
+# Trackpad-style hand cursor (set CURSOR_ABSOLUTE_POS = True to map finger position directly to screen)
 CURSOR_MOVE_BY_HAND_POS = True
-HAND_TRACKPAD_MIN_GAIN = 1.85             # Slow hand movement gain (precision aiming)
+CURSOR_ABSOLUTE_POS = True                # Direct mapping: camera finger position -> screen cursor position
+CURSOR_ABS_X_MIN = 0.22                   # Left edge of active camera box -> left of screen (x=0)
+CURSOR_ABS_X_MAX = 0.78                   # Right edge of active camera box -> right of screen (x=sw)
+CURSOR_ABS_Y_MIN = 0.18                   # Top of active camera box -> top of screen (y=0)
+CURSOR_ABS_Y_MAX = 0.66                   # Bottom of active camera box (well above desk) -> taskbar (y=sh)
+HAND_TRACKPAD_MIN_GAIN = 1.85             # Slow hand movement gain (used when CURSOR_ABSOLUTE_POS=False)
 HAND_TRACKPAD_MAX_GAIN = 5.20             # Fast hand sweep gain (reaches full screen with plenty of room)
 HAND_TRACKPAD_SPEED_REF = 0.95            # Normalized hand speed (screen-widths/sec) for max gain
 CLICK_HOLD_SEC = 0.24                     # Settling hold before firing 2/3-finger click
@@ -169,11 +188,11 @@ CLICK_RELEASE_SEC = 0.16                  # Reset click latch only after hand lo
 ENABLE_TWO_HAND_FINGER_CLICKS = False     # Use pinch gestures for clicks; disable legacy 2/3-finger auto-clicks
 
 # Pinch-and-tap / Pinch-and-drag
-PINCH_ENTER_RATIO = 0.24                  # 2D thumb-index tip distance / palm_2d to start index pinch
+PINCH_ENTER_RATIO = 0.25                  # 2D thumb-index tip distance / palm_2d to start index pinch
 PINCH_EXIT_RATIO = 0.32                   # Clean hysteresis so releasing pinch unlocks immediately
 PINCH_MID_ENTER_RATIO = 0.20              # 2D thumb-middle tip distance / palm_2d to start middle pinch
 PINCH_MID_EXIT_RATIO = 0.30               # Hysteresis ratio for middle-finger pinch release
-PINCH_HOLD_SEC = 0.05                     # Confirm index pinch (2+ frames) to stop cursor auto-clicks
+PINCH_HOLD_SEC = 0.04                     # Confirm index pinch (2+ frames) to catch crisp taps
 MID_PINCH_HOLD_SEC = 0.08                 # Require deliberate hold for middle-pinch Right Click
 PINCH_DRAG_HOLD_SEC = 0.42                # Holding index pinch this long (or moving) enters Left-Down drag
 PINCH_DRAG_MOVE_DIST = 0.055              # Palm translation while pinched to enter drag early
@@ -210,6 +229,14 @@ AUTO_RECORD_SESSION = True                # Automatically record timestamped log
 
 def set_background_process_priority():
     """Lower process priority so foreground apps stay responsive while this runs in background."""
+    if IS_MACOS:
+        try:
+            os.nice(5)
+        except OSError:
+            pass
+        return
+    if not IS_WINDOWS:
+        return
     kernel32 = ctypes.windll.kernel32
     PROCESS_SET_INFORMATION = 0x0200
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -240,15 +267,27 @@ def ensure_model(filename, url):
 
 
 def open_camera(camera_index=0):
-    """Open webcam preferring Media Foundation (true 30 FPS) with DirectShow fallback."""
-    cap = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
-    if not cap.isOpened():
-        cap.release()
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        cap.release()
+    """Open webcam using native OS backend (MSMF/DSHOW on Windows, AVFoundation on macOS)."""
+    if IS_MACOS:
+        cap = cv2.VideoCapture(camera_index, cv2.CAP_AVFOUNDATION)
+        if not cap.isOpened():
+            if cap is not None:
+                cap.release()
+            cap = cv2.VideoCapture(camera_index)
+    elif IS_WINDOWS:
+        cap = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
+        if not cap.isOpened():
+            if "cap" in locals() and cap is not None:
+                cap.release()
+            cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            if "cap" in locals() and cap is not None:
+                cap.release()
+            cap = cv2.VideoCapture(camera_index)
+    else:
         cap = cv2.VideoCapture(camera_index)
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    if IS_WINDOWS:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     if int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0) != 640:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     if int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0) != 480:
@@ -260,20 +299,42 @@ def open_camera(camera_index=0):
 
 
 _GAMMA_LUT_CACHE = {}
+_LUMA_EMA = None
+_STD_EMA = None
+_CLAHE_Y = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
 
 
 def enhance_low_light_bgr(frame):
-    """Fast LUT gamma lift on dim/mid lighting frames so MediaPipe keeps tracking cleanly."""
+    """Smoothly normalize exposure and local contrast across changing/backlit/dim surroundings."""
+    global _LUMA_EMA, _STD_EMA
     sample = frame[::8, ::8]
     mean_luma = float(sample.mean())
-    if mean_luma >= 105.0:
-        return frame
-    gamma = 0.62 if mean_luma < 65.0 else 0.78
-    lut = _GAMMA_LUT_CACHE.get(gamma)
-    if lut is None:
-        lut = np.array([min(255, int(((i / 255.0) ** gamma) * 255.0)) for i in range(256)], dtype=np.uint8)
-        _GAMMA_LUT_CACHE[gamma] = lut
-    return cv2.LUT(frame, lut)
+    std_luma = float(sample.std())
+    if _LUMA_EMA is None:
+        _LUMA_EMA = mean_luma
+        _STD_EMA = std_luma
+    else:
+        _LUMA_EMA = 0.85 * _LUMA_EMA + 0.15 * mean_luma
+        _STD_EMA = 0.85 * _STD_EMA + 0.15 * std_luma
+
+    out = frame
+    # Smooth continuous auto-gamma toward mid-gray (~128) without step-jump flicker
+    if _LUMA_EMA < 118.0 or _LUMA_EMA > 152.0:
+        ratio = max(16.0, min(235.0, _LUMA_EMA)) / 255.0
+        raw_gamma = math.log(128.0 / 255.0) / math.log(ratio)
+        gamma = round(max(0.58, min(1.32, raw_gamma)) / 0.02) * 0.02
+        lut = _GAMMA_LUT_CACHE.get(gamma)
+        if lut is None:
+            lut = np.array([min(255, int(((i / 255.0) ** gamma) * 255.0)) for i in range(256)], dtype=np.uint8)
+            _GAMMA_LUT_CACHE[gamma] = lut
+        out = cv2.LUT(out, lut)
+
+    # Local Y-channel CLAHE (~2.3 ms) only in genuinely dim or overexposed scenes (not well-lit cluttered backgrounds)
+    if _LUMA_EMA < 95.0 or _LUMA_EMA > 180.0:
+        ycrcb = cv2.cvtColor(out, cv2.COLOR_BGR2YCrCb)
+        ycrcb[:, :, 0] = _CLAHE_Y.apply(ycrcb[:, :, 0])
+        out = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
+    return out
 
 
 class LatestFrameCamera:
@@ -452,12 +513,13 @@ def reset_scroll_bounds(state):
 
 
 class GlobalHotkeyListener:
-    """Zero-polling Win32 RegisterHotKey listener running on a background thread."""
+    """Global hotkey listener (Win32 RegisterHotKey on Windows, pynput optional on macOS)."""
 
     def __init__(self, command_queue):
         self.command_queue = command_queue
         self._ready = threading.Event()
         self._thread_id = None
+        self._mac_listener = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
@@ -465,100 +527,220 @@ class GlobalHotkeyListener:
         self._ready.wait(timeout=1.0)
 
     def stop(self):
-        if self._thread_id is not None:
+        if IS_WINDOWS and self._thread_id is not None:
             ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
             self._thread.join(timeout=1.0)
+        elif self._mac_listener is not None:
+            try:
+                self._mac_listener.stop()
+            except Exception:
+                pass
 
     def _run(self):
-        user32 = ctypes.windll.user32
-        self._thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
-        registered = []
-        mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+        if IS_WINDOWS:
+            user32 = ctypes.windll.user32
+            self._thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
+            registered = []
+            mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
 
-        for hk_id, (vk, _) in GLOBAL_HOTKEYS.items():
-            if user32.RegisterHotKey(None, hk_id, mods, vk):
-                registered.append(hk_id)
+            for hk_id, (vk, _) in GLOBAL_HOTKEYS.items():
+                if user32.RegisterHotKey(None, hk_id, mods, vk):
+                    registered.append(hk_id)
 
+            self._ready.set()
+            msg = wintypes.MSG()
+            try:
+                while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    if msg.message == WM_HOTKEY:
+                        entry = GLOBAL_HOTKEYS.get(msg.wParam)
+                        if entry is not None:
+                            self.command_queue.put(entry[1])
+            finally:
+                for hk_id in registered:
+                    user32.UnregisterHotKey(None, hk_id)
+            return
+
+        if IS_MACOS:
+            try:
+                from pynput import keyboard as pynput_kb
+                mapping = {
+                    "<ctrl>+<alt>+a": lambda: self.command_queue.put("auto_calibrate"),
+                    "<ctrl>+<alt>+c": lambda: self.command_queue.put("calibrate_center"),
+                    "<ctrl>+<alt>+t": lambda: self.command_queue.put("calibrate_top"),
+                    "<ctrl>+<alt>+b": lambda: self.command_queue.put("calibrate_bottom"),
+                    "<ctrl>+<alt>+p": lambda: self.command_queue.put("toggle_pause"),
+                    "<ctrl>+<alt>+v": lambda: self.command_queue.put("toggle_preview"),
+                    "<ctrl>+<alt>+r": lambda: self.command_queue.put("toggle_record"),
+                    "<ctrl>+<alt>+q": lambda: self.command_queue.put("quit"),
+                }
+                self._mac_listener = pynput_kb.GlobalHotKeys(mapping)
+                self._mac_listener.start()
+            except Exception as exc:
+                print(f"macOS global hotkeys unavailable (install pynput & grant Accessibility): {exc}")
         self._ready.set()
-        msg = wintypes.MSG()
+
+
+MAC_KEYCODE_MAP = {
+    "alt": 55,    # Left Command (for Cmd+Tab switcher on macOS)
+    "ctrl": 59,   # Left Control
+    "shift": 56,  # Left Shift
+    "tab": 48,
+    "win": 55,    # Command
+    "left": 123,
+    "right": 124,
+}
+
+
+def get_screen_size():
+    """Return primary screen (width, height) in logical/physical OS coordinates."""
+    if IS_WINDOWS:
+        user32 = ctypes.windll.user32
+        return max(user32.GetSystemMetrics(0), 1), max(user32.GetSystemMetrics(1), 1)
+    if IS_MACOS and Quartz is not None:
+        bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+        return max(int(bounds.size.width), 1), max(int(bounds.size.height), 1)
+    return 1440, 900
+
+
+def _mac_adjust_volume(delta_pct):
+    def _worker():
         try:
-            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_HOTKEY:
-                    entry = GLOBAL_HOTKEYS.get(msg.wParam)
-                    if entry is not None:
-                        self.command_queue.put(entry[1])
-        finally:
-            for hk_id in registered:
-                user32.UnregisterHotKey(None, hk_id)
+            script = (
+                f"set v to output volume of (get volume settings)\n"
+                f"set v to v + ({delta_pct})\n"
+                f"if v > 100 then set v to 100\n"
+                f"if v < 0 then set v to 0\n"
+                f"set volume output volume v"
+            )
+            subprocess.run(["osascript", "-e", script], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def send_scroll(wheel_delta):
-    """Send a non-blocking Windows vertical wheel event."""
-    ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_long(wheel_delta), 0)
+    """Send a non-blocking vertical scroll event (Win32 mouse_event or macOS CGEvent)."""
+    if IS_WINDOWS:
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_long(wheel_delta), 0)
+    elif IS_MACOS and Quartz is not None:
+        px_delta = int(round(wheel_delta / 12.0))
+        if px_delta != 0:
+            ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, px_delta)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
 def get_cursor_pos():
-    """Return current Windows cursor position (x, y) in physical pixels, or None if unavailable."""
-    pt = wintypes.POINT()
-    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
-        return float(pt.x), float(pt.y)
+    """Return current cursor position (x, y), or None if unavailable."""
+    if IS_WINDOWS:
+        pt = wintypes.POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return float(pt.x), float(pt.y)
+        return None
+    if IS_MACOS and Quartz is not None:
+        loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        return float(loc.x), float(loc.y)
     return None
 
 
 def set_cursor_pos(x, y):
-    """Move Windows mouse cursor with real move events and sub-pixel float clamping."""
-    user32 = ctypes.windll.user32
-    vx = user32.GetSystemMetrics(76)        # SM_XVIRTUALSCREEN
-    vy = user32.GetSystemMetrics(77)        # SM_YVIRTUALSCREEN
-    vw = max(user32.GetSystemMetrics(78), 1)  # SM_CXVIRTUALSCREEN
-    vh = max(user32.GetSystemMetrics(79), 1)  # SM_CYVIRTUALSCREEN
-    fx = max(float(vx), min(float(vx + vw - 1), float(x)))
-    fy = max(float(vy), min(float(vy + vh - 1), float(y)))
-    norm_x = int(round((fx - vx) * 65535.0 / max(vw - 1, 1)))
-    norm_y = int(round((fy - vy) * 65535.0 / max(vh - 1, 1)))
-    user32.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, norm_x, norm_y, 0, 0)
-    return fx, fy
+    """Move mouse cursor to (x, y) using native OS event APIs."""
+    if IS_WINDOWS:
+        user32 = ctypes.windll.user32
+        vx = user32.GetSystemMetrics(76)        # SM_XVIRTUALSCREEN
+        vy = user32.GetSystemMetrics(77)        # SM_YVIRTUALSCREEN
+        vw = max(user32.GetSystemMetrics(78), 1)  # SM_CXVIRTUALSCREEN
+        vh = max(user32.GetSystemMetrics(79), 1)  # SM_CYVIRTUALSCREEN
+        fx = max(float(vx), min(float(vx + vw - 1), float(x)))
+        fy = max(float(vy), min(float(vy + vh - 1), float(y)))
+        norm_x = int(round((fx - vx) * 65535.0 / max(vw - 1, 1)))
+        norm_y = int(round((fy - vy) * 65535.0 / max(vh - 1, 1)))
+        user32.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, norm_x, norm_y, 0, 0)
+        return fx, fy
+    if IS_MACOS and Quartz is not None:
+        sw, sh = get_screen_size()
+        fx = max(0.0, min(float(sw - 1), float(x)))
+        fy = max(0.0, min(float(sh - 1), float(y)))
+        ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (fx, fy), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        return fx, fy
+    return float(x), float(y)
 
 
 def send_mouse_click(button):
-    """Send a Windows left or right mouse click at the current cursor position."""
-    user32 = ctypes.windll.user32
-    down_flag, up_flag = (
-        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
-        if button == "left"
-        else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
-    )
-    user32.mouse_event(down_flag, 0, 0, 0, 0)
-    time.sleep(0.015)
-    user32.mouse_event(up_flag, 0, 0, 0, 0)
+    """Send a left or right mouse click at the current cursor position."""
+    if IS_WINDOWS:
+        user32 = ctypes.windll.user32
+        down_flag, up_flag = (
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+            if button == "left"
+            else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        )
+        user32.mouse_event(down_flag, 0, 0, 0, 0)
+        time.sleep(0.015)
+        user32.mouse_event(up_flag, 0, 0, 0, 0)
+    elif IS_MACOS and Quartz is not None:
+        pos = get_cursor_pos() or (0.0, 0.0)
+        if button == "left":
+            down_t, up_t, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
+        else:
+            down_t, up_t, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, down_t, pos, btn))
+        time.sleep(0.015)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, up_t, pos, btn))
 
 
 def mouse_left_down():
-    """Press and hold the Windows left mouse button."""
-    ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    """Press and hold the left mouse button."""
+    if IS_WINDOWS:
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    elif IS_MACOS and Quartz is not None:
+        pos = get_cursor_pos() or (0.0, 0.0)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, pos, Quartz.kCGMouseButtonLeft))
 
 
 def mouse_left_up():
-    """Release the Windows left mouse button."""
-    ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    """Release the left mouse button."""
+    if IS_WINDOWS:
+        ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    elif IS_MACOS and Quartz is not None:
+        pos = get_cursor_pos() or (0.0, 0.0)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, pos, Quartz.kCGMouseButtonLeft))
 
 
 def key_down(key):
-    """Press and hold a single Windows virtual key."""
-    user32 = ctypes.windll.user32
-    vk = VK_MAP[key]
-    scan = user32.MapVirtualKeyW(vk, 0)
-    flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
-    user32.keybd_event(vk, scan, flags, 0)
+    """Press and hold a single virtual key."""
+    if IS_WINDOWS:
+        user32 = ctypes.windll.user32
+        vk = VK_MAP[key]
+        scan = user32.MapVirtualKeyW(vk, 0)
+        flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+        user32.keybd_event(vk, scan, flags, 0)
+    elif IS_MACOS:
+        if key == "vol_up":
+            _mac_adjust_volume(6)
+            return
+        if key == "vol_down":
+            _mac_adjust_volume(-6)
+            return
+        if Quartz is not None and key in MAC_KEYCODE_MAP:
+            ev = Quartz.CGEventCreateKeyboardEvent(None, MAC_KEYCODE_MAP[key], True)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
 def key_up(key):
-    """Release a single Windows virtual key."""
-    user32 = ctypes.windll.user32
-    vk = VK_MAP[key]
-    scan = user32.MapVirtualKeyW(vk, 0)
-    flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
-    user32.keybd_event(vk, scan, flags, 0)
+    """Release a single virtual key."""
+    if IS_WINDOWS:
+        user32 = ctypes.windll.user32
+        vk = VK_MAP[key]
+        scan = user32.MapVirtualKeyW(vk, 0)
+        flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+        user32.keybd_event(vk, scan, flags, 0)
+    elif IS_MACOS:
+        if key in ("vol_up", "vol_down"):
+            return
+        if Quartz is not None and key in MAC_KEYCODE_MAP:
+            ev = Quartz.CGEventCreateKeyboardEvent(None, MAC_KEYCODE_MAP[key], False)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
 def tap_key(key, hold_sec=0.015):
@@ -612,6 +794,17 @@ class BrightnessController:
         return new_val
 
     def _read_initial_sync(self):
+        if IS_MACOS:
+            try:
+                out = subprocess.check_output(["brightness", "-l"], text=True, stderr=subprocess.DEVNULL)
+                for line in out.splitlines():
+                    if "brightness " in line:
+                        return int(round(float(line.split("brightness ")[-1].strip()) * 100))
+            except Exception:
+                return None
+            return None
+        if not IS_WINDOWS:
+            return None
         try:
             import pythoncom
             import win32com.client
@@ -630,6 +823,32 @@ class BrightnessController:
             pythoncom.CoUninitialize()
 
     def _run(self):
+        if IS_MACOS:
+            while not self._stop:
+                self._event.wait(timeout=0.5)
+                self._event.clear()
+                if self._stop:
+                    break
+                with self._lock:
+                    val = self._target
+                    self._target = None
+                if val is not None:
+                    try:
+                        subprocess.run(
+                            ["brightness", f"{max(0.0, min(1.0, val / 100.0)):.2f}"],
+                            check=False,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    except FileNotFoundError:
+                        self._supported = False
+                        return
+                    except Exception:
+                        pass
+            return
+        if not IS_WINDOWS:
+            self._supported = False
+            return
         try:
             import pythoncom
             import win32com.client
@@ -827,35 +1046,44 @@ def is_finger_extended(hand_lm, mcp_idx, pip_idx, dip_idx, tip_idx, palm_len, mi
 
 
 def is_hand_pinching(hand_lm, lm_3d, was_pinching=False, enter_ratio=None):
-    """Return True when Thumb tip (4) and Index tip (8) are pinched together."""
-    palm_2d = max(
-        math.hypot(hand_lm[9].x - hand_lm[0].x, hand_lm[9].y - hand_lm[0].y),
-        math.hypot(hand_lm[17].x - hand_lm[5].x, hand_lm[17].y - hand_lm[5].y) * 1.15,
-        1e-6,
-    )
+    """Return True when Thumb tip (4) and Index tip (8) are pinched together at any hand angle."""
+    palm_h = math.hypot(hand_lm[9].x - hand_lm[0].x, hand_lm[9].y - hand_lm[0].y)
+    palm_w = math.hypot(hand_lm[17].x - hand_lm[5].x, hand_lm[17].y - hand_lm[5].y)
+    palm_2d = max(palm_h, palm_w * 1.15, 1e-6)
     pinch_2d = math.hypot(hand_lm[4].x - hand_lm[8].x, hand_lm[4].y - hand_lm[8].y) / palm_2d
     thresh = PINCH_EXIT_RATIO if was_pinching else (enter_ratio if enter_ratio is not None else PINCH_ENTER_RATIO)
-    if pinch_2d > thresh:
-        return False
-    if not was_pinching and lm_3d is not None:
+    if lm_3d is not None:
         palm_len = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
         pinch_3d = landmark_dist(lm_3d[4], lm_3d[8]) / palm_len
-        if pinch_3d > 0.72:
+        # Rotation-invariant 3D contact check paired with generous 2D bound so distant fingers never fire
+        max_2d_angle = 0.40 if was_pinching else 0.34
+        if pinch_2d <= max_2d_angle and pinch_3d <= (0.42 if was_pinching else 0.30):
+            return True
+    if pinch_2d > thresh:
+        return False
+    if lm_3d is not None:
+        palm_len = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
+        pinch_3d = landmark_dist(lm_3d[4], lm_3d[8]) / palm_len
+        if was_pinching:
+            return pinch_3d <= 0.90
+        foreshortened = palm_h < (palm_w * 0.55)
+        max_pinch_3d = 0.70 if foreshortened else 0.92
+        if pinch_3d > max_pinch_3d:
             return False
         i_reach = landmark_dist(lm_3d[5], lm_3d[8]) / palm_len
         i_mid = vector_cos(lm_3d[5], lm_3d[6], lm_3d[7])
-        if i_reach < 0.58 or i_mid < 0.50:
+        # Tight 3D contact (pinch_3d <= 0.35) naturally drops i_reach/i_mid; only gate looser pinches
+        if pinch_3d > 0.35 and (i_reach < 0.58 or i_mid < 0.58):
             return False
-        m_up = is_finger_extended(lm_3d, 9, 10, 11, 12, palm_len)
-        r_up = is_finger_extended(lm_3d, 13, 14, 15, 16, palm_len)
-        p_up = is_finger_extended(lm_3d, 17, 18, 19, 20, palm_len)
-        if m_up or (int(m_up) + int(r_up) + int(p_up) >= 2):
-            return False
+        if pinch_3d > 0.65:
+            m_up = is_finger_extended(lm_3d, 9, 10, 11, 12, palm_len)
+            if m_up:
+                return False
     return True
 
 
 def is_middle_pinching(hand_lm, lm_3d, was_pinching=False, enter_ratio=None):
-    """Return True when Thumb tip (4) and Middle tip (12) are pinched together (Right Click)."""
+    """Return True when Thumb tip (4) and Middle tip (12) are pinched together at any hand angle."""
     palm_2d = max(
         math.hypot(hand_lm[9].x - hand_lm[0].x, hand_lm[9].y - hand_lm[0].y),
         math.hypot(hand_lm[17].x - hand_lm[5].x, hand_lm[17].y - hand_lm[5].y) * 1.15,
@@ -863,6 +1091,14 @@ def is_middle_pinching(hand_lm, lm_3d, was_pinching=False, enter_ratio=None):
     )
     mid_2d = math.hypot(hand_lm[4].x - hand_lm[12].x, hand_lm[4].y - hand_lm[12].y) / palm_2d
     thresh = PINCH_MID_EXIT_RATIO if was_pinching else (enter_ratio if enter_ratio is not None else PINCH_MID_ENTER_RATIO)
+    if lm_3d is not None:
+        palm_len = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
+        mid_3d = landmark_dist(lm_3d[4], lm_3d[12]) / palm_len
+        idx_3d = landmark_dist(lm_3d[4], lm_3d[8]) / palm_len
+        i_ext_any = is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len, min_mid=-0.15, min_out=0.10, min_reach=0.25)
+        max_mid_2d_angle = 0.36 if was_pinching else 0.30
+        if i_ext_any and idx_3d >= 0.65 and mid_2d <= max_mid_2d_angle and mid_3d <= (0.38 if was_pinching else 0.28):
+            return True
     if mid_2d > thresh:
         return False
     idx_2d = math.hypot(hand_lm[4].x - hand_lm[8].x, hand_lm[4].y - hand_lm[8].y) / palm_2d
@@ -873,7 +1109,7 @@ def is_middle_pinching(hand_lm, lm_3d, was_pinching=False, enter_ratio=None):
         mid_3d = landmark_dist(lm_3d[4], lm_3d[12]) / palm_len
         if mid_3d > 0.65:
             return False
-        if not is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len):
+        if not is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len, min_mid=-0.15, min_out=0.10, min_reach=0.25):
             return False
         m_reach = landmark_dist(lm_3d[9], lm_3d[12]) / palm_len
         m_mid = vector_cos(lm_3d[9], lm_3d[10], lm_3d[11])
@@ -954,11 +1190,11 @@ def is_hand_near_face_or_head(hand_lm, face_box, open_palm=False, is_pointing=Fa
     head_y1 = fy_min + 0.15 * fh
     knuckle_pts = (hand_lm[0], hand_lm[5], hand_lm[9], hand_lm[13], hand_lm[17])
     knuckle_head_hits = sum(1 for pt in knuckle_pts if head_x0 <= pt.x <= head_x1 and head_y0 <= pt.y <= head_y1)
-    if head_x0 <= palm_cx <= head_x1 and palm_cy <= fy_min and depth_ratio <= 0.82:
-        return True
-    if knuckle_head_hits >= 2 and depth_ratio <= 0.80:
-        return True
     if not open_palm and not is_pointing:
+        if head_x0 <= palm_cx <= head_x1 and palm_cy <= fy_min and depth_ratio <= 0.82:
+            return True
+        if knuckle_head_hits >= 2 and depth_ratio <= 0.80:
+            return True
         tip_pts = (hand_lm[4], hand_lm[8], hand_lm[12], hand_lm[16], hand_lm[20])
         tip_hits = sum(1 for pt in tip_pts if head_x0 <= pt.x <= head_x1 and head_y0 <= pt.y <= head_y1)
         if tip_hits >= 2 and depth_ratio <= 0.78:
@@ -995,7 +1231,7 @@ def get_cursor_pose(hand_lm):
     1-finger cursor, 2-finger left click, 3-finger right click, and 5-finger open palm disjoint.
     """
     palm_len = max(landmark_dist(hand_lm[0], hand_lm[9]), 1e-6)
-    i_up = is_finger_extended(hand_lm, 5, 6, 7, 8, palm_len, min_mid=0.0, min_out=0.25, min_reach=0.32)
+    i_up = is_finger_extended(hand_lm, 5, 6, 7, 8, palm_len, min_mid=-0.15, min_out=0.10, min_reach=0.25)
     m_up = is_finger_extended(hand_lm, 9, 10, 11, 12, palm_len, min_mid=0.22, min_out=0.46, min_reach=0.44)
     p_up = is_finger_extended(hand_lm, 17, 18, 19, 20, palm_len, min_mid=0.65, min_out=0.68, min_reach=0.52)
 
@@ -1169,6 +1405,14 @@ def handle_command(cmd, state):
         print(f"Hand mode switched to: {state['hand_mode'].upper()}")
         return True
 
+    if cmd == "toggle_air_gestures":
+        state["air_gestures_enabled"] = not state["air_gestures_enabled"]
+        if not state["air_gestures_enabled"]:
+            state["reset_hands"] = True
+        emit_status("AIRGESTURES", "ON" if state["air_gestures_enabled"] else "OFF")
+        print(f"Air Gestures {'ENABLED' if state['air_gestures_enabled'] else 'DISABLED'}")
+        return True
+
     if cmd == "zero_finger":
         state["rezero_finger"] = True
         print("Re-zeroing finger 180-deg resting angle...")
@@ -1181,6 +1425,12 @@ def handle_command(cmd, state):
 
     if cmd == "toggle_record":
         state["toggle_record"] = True
+        return True
+
+    if cmd == "toggle_camera":
+        state["camera_released"] = not state["camera_released"]
+        emit_status("CAMERA", "RELEASED" if state["camera_released"] else "ON")
+        print("Camera released (free for other apps)" if state["camera_released"] else "Camera re-acquiring...")
         return True
 
     if cmd == "widen_dead_zone":
@@ -1298,11 +1548,16 @@ def main():
         "--control-stdin", action="store_true",
         help="Read line-delimited commands from stdin (used by the Windows tray app).",
     )
+    parser.add_argument(
+        "--gpu", action="store_true",
+        help="Experimental: offload vision inference to Intel Iris Xe iGPU via OpenVINO.",
+    )
     args = parser.parse_args()
 
     # Keep OpenCV single-threaded, DPI-aware cursor coords, and below-normal OS priority
     cv2.setNumThreads(1)
-    ctypes.windll.user32.SetProcessDPIAware()
+    if IS_WINDOWS:
+        ctypes.windll.user32.SetProcessDPIAware()
     set_background_process_priority()
 
     face_model_path = ensure_model("face_landmarker.task", FACE_MODEL_URL)
@@ -1322,9 +1577,9 @@ def main():
         base_options=BaseOptions(model_asset_path=hand_model_path),
         running_mode=vision.RunningMode.VIDEO,
         num_hands=1,
-        min_hand_detection_confidence=0.30,
-        min_hand_presence_confidence=0.25,
-        min_tracking_confidence=0.25,
+        min_hand_detection_confidence=0.25,
+        min_hand_presence_confidence=0.18,
+        min_tracking_confidence=0.15,
     )
 
     saved = load_calibration()
@@ -1352,9 +1607,11 @@ def main():
         "scroll_velocity": 0.0,
         "scroll_accum": 0.0,
         "hand_mode": "cursor",
+        "air_gestures_enabled": True,
         "rezero_finger": False,
         "reset_hands": False,
         "toggle_record": False,
+        "camera_released": False,
         "show_preview": not args.background,
     }
 
@@ -1374,16 +1631,26 @@ def main():
     emit_status("PREVIEW", "ON" if state["show_preview"] else "OFF")
     emit_status("INVERT", "ON" if state["invert_scroll"] else "OFF")
     emit_status("HANDMODE", state["hand_mode"].upper())
+    emit_status("AIRGESTURES", "ON" if state["air_gestures_enabled"] else "OFF")
+    emit_status("CAMERA", "ON")
     last_emitted_state = None
 
     cap = LatestFrameCamera(0)
     recorder = SessionRecorder(BASE_DIR)
     if AUTO_RECORD_SESSION:
         recorder.start(640, 360, fps=20.0)
+    emit_status("RECORDING", "ON" if recorder.active else "OFF")
     last_logged_event = ""
     last_logged_until = 0.0
-    face_landmarker = vision.FaceLandmarker.create_from_options(face_options)
-    hand_landmarker = vision.HandLandmarker.create_from_options(hand_options)
+    if args.gpu:
+        from openvino_vision import OpenVINOFaceLandmarker, OpenVINOHandLandmarker
+        ov_cache = os.path.join(BASE_DIR, ".ov_cache")
+        print("Vision backend: OpenVINO GPU (Intel Iris Xe)")
+        face_landmarker = OpenVINOFaceLandmarker(face_model_path, ov_cache, device="GPU", min_det_conf=0.55, min_track_conf=0.55)
+        hand_landmarker = OpenVINOHandLandmarker(hand_model_path, ov_cache, device="GPU", min_det_conf=0.28, min_track_conf=0.20)
+    else:
+        face_landmarker = vision.FaceLandmarker.create_from_options(face_options)
+        hand_landmarker = vision.HandLandmarker.create_from_options(hand_options)
     hand_executor = ThreadPoolExecutor(max_workers=1)
 
     hand_history = deque()
@@ -1404,8 +1671,8 @@ def main():
     last_swipe_time = 0.0
     cursor_filter_x = OneEuroFilter(min_cutoff=2.2, beta=0.80, d_cutoff=1.0)
     cursor_filter_y = OneEuroFilter(min_cutoff=2.2, beta=0.80, d_cutoff=1.0)
-    hand_cursor_filter_x = OneEuroFilter(min_cutoff=1.3, beta=0.45, d_cutoff=1.0)
-    hand_cursor_filter_y = OneEuroFilter(min_cutoff=1.3, beta=0.45, d_cutoff=1.0)
+    hand_cursor_filter_x = OneEuroFilter(min_cutoff=1.8, beta=14.0, d_cutoff=1.0)
+    hand_cursor_filter_y = OneEuroFilter(min_cutoff=1.8, beta=14.0, d_cutoff=1.0)
     hand_cursor_prev_x = None
     hand_cursor_prev_y = None
     hand_cursor_px_x = None
@@ -1485,7 +1752,62 @@ def main():
 
     try:
         running = True
-        while running and cap.isOpened():
+        while running and (state["camera_released"] or (cap is not None and cap.isOpened())):
+            if state["camera_released"]:
+                if cap is not None:
+                    cap.release()
+                    cap = None
+                    if recorder.active:
+                        recorder.stop()
+                    if pinch_dragging:
+                        mouse_left_up()
+                        pinch_dragging = False
+                    if alttab_active:
+                        key_up("alt")
+                        alttab_active = False
+                    if state["show_preview"]:
+                        cv2.destroyAllWindows()
+                    emit_status("STATE", "PAUSED")
+                    if args.control_stdin:
+                        tele_fields = (
+                            "state=PAUSED",
+                            "eye=CAM_FREE",
+                            "delta=+0.0000",
+                            f"up_dz={state['up_dead_zone']:.4f}",
+                            f"down_dz={state['down_dead_zone']:.4f}",
+                            f"pitch={state.get('latest_pitch', 0.0):+.1f}",
+                            f"yaw={live_yaw_deg:+.1f}",
+                            "scroll_v=+0",
+                            "fps=0.0",
+                            f"hand_mode={state['hand_mode'].upper()}",
+                            "cursor_hand=-",
+                            "tilt=-",
+                            "hands=None",
+                            "alttab=OFF",
+                            "gesture=CAMERA_RELEASED",
+                            f"invert={'ON' if state['invert_scroll'] else 'OFF'}",
+                            f"preview={'ON' if state['show_preview'] else 'OFF'}",
+                            "paused=ON",
+                        )
+                        emit_status("TELEMETRY", "|".join(tele_fields))
+                while not cmd_queue.empty():
+                    cmd = cmd_queue.get()
+                    if not handle_command(cmd, state):
+                        running = False
+                        break
+                time.sleep(0.15)
+                continue
+
+            if cap is None:
+                cap = LatestFrameCamera(0)
+                if not cap.isOpened():
+                    print("Could not re-open camera; retrying...")
+                    time.sleep(0.5)
+                    continue
+                if AUTO_RECORD_SESSION and not recorder.active:
+                    recorder.start(640, 360, fps=20.0)
+                prev_frame_time = time.monotonic()
+
             loop_start = time.monotonic()
             ret, frame = cap.read()
             if not ret:
@@ -1494,46 +1816,65 @@ def main():
             frame_index += 1
             frame = cv2.flip(frame, 1)
             h, w, _ = frame.shape
-            infer_bgr = enhance_low_light_bgr(frame)
-            rgb = cv2.cvtColor(infer_bgr, cv2.COLOR_BGR2RGB)
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
             mono_now = time.monotonic()
             dt = min(max(mono_now - prev_frame_time, 1e-3), 0.25)
             prev_frame_time = mono_now
             now = time.time()
 
-            timestamp_ms = max(last_timestamp_ms + 1, int(mono_now * 1000))
-            last_timestamp_ms = timestamp_ms
+            # Strictly gate each ML pipeline on its feature toggle to save CPU/RAM
+            reading_enabled = not state["scroll_paused"]
+            gestures_enabled = bool(state["air_gestures_enabled"])
 
-            # Throttle HandLandmarker when idle; throttle FaceLandmarker while using finger cursor
-            hand_active = (now - last_hand_seen) <= HAND_ACTIVE_HOLD_SEC
+            hand_active = gestures_enabled and ((now - last_hand_seen) <= HAND_ACTIVE_HOLD_SEC)
             cursor_hold_active = (
-                state["hand_mode"] == "cursor"
+                gestures_enabled
+                and state["hand_mode"] == "cursor"
                 and (now - last_hand_seen) <= CURSOR_PAUSE_EYE_HOLD_SEC
             )
-            run_hand = hand_active or (frame_index % HAND_IDLE_POLL_STRIDE == 0)
-            run_face = (not pinch_dragging) and (
+            run_hand = gestures_enabled and (hand_active or (frame_index % HAND_IDLE_POLL_STRIDE == 0))
+            run_face = reading_enabled and (not pinch_dragging) and (
                 (not cursor_hold_active) or (frame_index % FACE_CURSOR_POLL_STRIDE == 0)
             )
 
-            if run_hand and run_face:
-                hand_future = hand_executor.submit(hand_landmarker.detect_for_video, mp_image, timestamp_ms)
-                results = face_landmarker.detect_for_video(mp_image, timestamp_ms)
-                hand_results = hand_future.result()
-            elif run_hand:
-                results = None
-                hand_results = hand_landmarker.detect_for_video(mp_image, timestamp_ms)
-            else:
-                results = face_landmarker.detect_for_video(mp_image, timestamp_ms)
-                hand_results = None
+            if run_hand or run_face:
+                infer_bgr = enhance_low_light_bgr(frame)
+                rgb = cv2.cvtColor(infer_bgr, cv2.COLOR_BGR2RGB)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                timestamp_ms = max(last_timestamp_ms + 1, int(mono_now * 1000))
+                last_timestamp_ms = timestamp_ms
 
-            hand_has_landmarks = hand_results is not None and bool(hand_results.hand_landmarks)
+                if run_hand and run_face:
+                    hand_future = hand_executor.submit(hand_landmarker.detect_for_video, mp_image, timestamp_ms)
+                    results = face_landmarker.detect_for_video(mp_image, timestamp_ms)
+                    hand_results = hand_future.result()
+                elif run_hand:
+                    results = None
+                    hand_results = hand_landmarker.detect_for_video(mp_image, timestamp_ms)
+                else:
+                    results = face_landmarker.detect_for_video(mp_image, timestamp_ms)
+                    hand_results = None
+            else:
+                results = None
+                hand_results = None
+                if not reading_enabled and not gestures_enabled:
+                    time.sleep(0.03)
+
+            if not reading_enabled:
+                last_face_box = None
+            if not gestures_enabled:
+                live_tilt_desc = "-"
+                live_alttab_desc = "OFF"
+                live_hands_desc = "Disabled"
+
+            hand_has_landmarks = gestures_enabled and hand_results is not None and bool(hand_results.hand_landmarks)
             if hand_has_landmarks:
                 last_hand_seen = now
-            finger_cursor_active = alttab_active or (time.monotonic() < alttab_cooldown_until) or (
-                state["hand_mode"] == "cursor"
-                and (now - last_intent_hand_seen) <= CURSOR_PAUSE_EYE_HOLD_SEC
+            finger_cursor_active = gestures_enabled and (
+                alttab_active or (time.monotonic() < alttab_cooldown_until) or (
+                    state["hand_mode"] == "cursor"
+                    and (now - last_intent_hand_seen) <= CURSOR_PAUSE_EYE_HOLD_SEC
+                )
             )
 
             show_preview = state["show_preview"]
@@ -1542,7 +1883,10 @@ def main():
             looking_at_screen = last_looking_at_screen if results is None else False
             away_reason = last_away_reason if results is None else "no face"
             if results is None:
-                live_eye_label = "HAND CURSOR" if finger_cursor_active else f"AWAY: {away_reason}" if not looking_at_screen else "ACTIVE"
+                if not reading_enabled:
+                    live_eye_label = "READING OFF"
+                else:
+                    live_eye_label = "HAND CURSOR" if finger_cursor_active else f"AWAY: {away_reason}" if not looking_at_screen else "ACTIVE"
 
             if results is not None and results.face_landmarks:
                 lm = results.face_landmarks[0]
@@ -1756,7 +2100,9 @@ def main():
             target_cursor_vy = 0.0
             hand_dx_px = 0.0
             hand_dy_px = 0.0
+            abs_cursor_target = None
             freeze_cursor = False
+            fist_clutch = False
 
             if state["reset_hands"]:
                 state["reset_hands"] = False
@@ -1851,11 +2197,12 @@ def main():
                         open_idx_baseline = 0.92 * open_idx_baseline + 0.08 * min(idx_2d_ratio, 1.35)
                     if mid_2d_ratio >= 0.55:
                         open_mid_baseline = 0.92 * open_mid_baseline + 0.08 * min(mid_2d_ratio, 1.35)
-                    dyn_idx_enter = min(0.25, max(PINCH_ENTER_RATIO, open_idx_baseline * 0.25))
+                    dyn_idx_enter = min(0.26, max(PINCH_ENTER_RATIO, open_idx_baseline * 0.26))
                     dyn_mid_enter = min(0.22, max(PINCH_MID_ENTER_RATIO, open_mid_baseline * 0.22))
-                    pinching_flag = (not open_palm_flag) and (pose not in (2, 3)) and is_hand_pinching(
+                    idx_was_pinching = (pinch_dragging or pinch_tap_armed) and pinch_hand_label == handed
+                    pinching_flag = (not open_palm_flag) and (idx_was_pinching or (pose not in (2, 3))) and is_hand_pinching(
                         hand_lm, lm_3d,
-                        was_pinching=((pinch_dragging or pinch_tap_armed) and pinch_hand_label == handed),
+                        was_pinching=idx_was_pinching,
                         enter_ratio=dyn_idx_enter,
                     )
                     if pinching_flag:
@@ -1873,16 +2220,17 @@ def main():
                         and is_middle_pinching(hand_lm, lm_3d, was_pinching=mid_was_pinching, enter_ratio=dyn_mid_enter)
                     )
                     palm_len_3d = max(landmark_dist(lm_3d[0], lm_3d[9]), 1e-6)
-                    i_up_flag = is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len_3d, min_mid=0.0, min_out=0.25, min_reach=0.32)
+                    i_up_flag = is_finger_extended(lm_3d, 5, 6, 7, 8, palm_len_3d, min_mid=-0.15, min_out=0.10, min_reach=0.25)
                     palm_cy = (hand_lm[0].y + hand_lm[9].y) * 0.5
-                    resting_low = (not (pinch_dragging and pinch_hand_label == handed)) and (palm_cy >= RESTING_HAND_MIN_PALM_Y)
+                    rest_thresh = 0.90 if (cursor_hand_label == handed) else RESTING_HAND_MIN_PALM_Y
+                    resting_low = (not (pinch_dragging and pinch_hand_label == handed)) and (palm_cy >= rest_thresh)
+                    was_fist = fist_clutch_active.get(handed, False)
                     near_face = is_hand_near_face_or_head(
                         hand_lm, active_face_box, open_palm=open_palm_flag,
-                        is_pointing=(pose == 1 or (cursor_hand_label == handed and i_up_flag and not open_palm_flag))
+                        is_pointing=(pose == 1 or cursor_hand_label == handed or pinching_flag or mid_pinching_flag or (i_up_flag and not open_palm_flag) or is_closed_fist(lm_3d, was_fist=was_fist))
                     )
                     ignore_hand = near_face or resting_low
                     ext_list = get_extended_fingers(lm_3d)
-                    was_fist = fist_clutch_active.get(handed, False)
                     i_reach_3d = landmark_dist(lm_3d[5], lm_3d[8]) / palm_len_3d
                     closed_fist_flag = (
                         (not ignore_hand)
@@ -2132,12 +2480,15 @@ def main():
                             raw_py = (pinch_hand["lm"][4].y + pinch_hand["lm"][8].y) * 0.5
                             sm_px = pinch_filter_x.filter(raw_px, dt)
                             sm_py = pinch_filter_y.filter(raw_py, dt)
-                            if pinch_prev_x is not None and pinch_prev_y is not None:
+                            if CURSOR_ABSOLUTE_POS:
+                                sw, sh = get_screen_size()
+                                norm_x = max(0.0, min(1.0, (sm_px - CURSOR_ABS_X_MIN) / max(CURSOR_ABS_X_MAX - CURSOR_ABS_X_MIN, 1e-4)))
+                                norm_y = max(0.0, min(1.0, (sm_py - CURSOR_ABS_Y_MIN) / max(CURSOR_ABS_Y_MAX - CURSOR_ABS_Y_MIN, 1e-4)))
+                                pinch_cursor_x, pinch_cursor_y = set_cursor_pos(norm_x * (sw - 1), norm_y * (sh - 1))
+                            elif pinch_prev_x is not None and pinch_prev_y is not None:
                                 dx_n = sm_px - pinch_prev_x
                                 dy_n = sm_py - pinch_prev_y
-                                user32 = ctypes.windll.user32
-                                sw = max(user32.GetSystemMetrics(0), 1)
-                                sh = max(user32.GetSystemMetrics(1), 1)
+                                sw, sh = get_screen_size()
                                 if pinch_cursor_x is None or pinch_cursor_y is None:
                                     pos = get_cursor_pos()
                                     if pos is not None:
@@ -2185,7 +2536,18 @@ def main():
                             palm_py = (pinch_hand["lm"][0].y + pinch_hand["lm"][9].y) * 0.5
                             held_dur = mono_now - (pinch_start or mono_now)
                             moved_dist = math.hypot(palm_px - (pinch_anchor_x or palm_px), palm_py - (pinch_anchor_y or palm_py))
-                            if held_dur >= PINCH_DRAG_HOLD_SEC or (held_dur >= 0.18 and moved_dist >= PINCH_DRAG_MOVE_DIST):
+                            ph_d = math.hypot(pinch_hand["lm"][9].x - pinch_hand["lm"][0].x, pinch_hand["lm"][9].y - pinch_hand["lm"][0].y)
+                            pw_d = math.hypot(pinch_hand["lm"][17].x - pinch_hand["lm"][5].x, pinch_hand["lm"][17].y - pinch_hand["lm"][5].y)
+                            p2_d = max(ph_d, pw_d * 1.15, 1e-6)
+                            p_lm3 = pinch_hand.get("lm_3d")
+                            pinch_tight_3d = (
+                                p_lm3 is not None
+                                and (landmark_dist(p_lm3[4], p_lm3[8]) / max(landmark_dist(p_lm3[0], p_lm3[9]), 1e-6)) <= 0.32
+                            )
+                            pinch_tight_now = pinch_tight_3d or (
+                                (math.hypot(pinch_hand["lm"][4].x - pinch_hand["lm"][8].x, pinch_hand["lm"][4].y - pinch_hand["lm"][8].y) / p2_d) <= PINCH_ENTER_RATIO
+                            )
+                            if pinch_tight_now and (held_dur >= PINCH_DRAG_HOLD_SEC or (held_dur >= 0.18 and moved_dist >= PINCH_DRAG_MOVE_DIST)):
                                 pinch_dragging = True
                                 pinch_tap_armed = False
                                 pinch_filter_x.reset()
@@ -2199,44 +2561,65 @@ def main():
                                 last_gesture_until = now + 1.0
                                 print(last_gesture_text)
                         else:
-                            if pinch_release_since is None:
-                                pinch_release_since = mono_now
-                            if (mono_now - pinch_release_since) >= PINCH_RELEASE_SEC:
-                                if (mono_now - last_click_time) >= 0.20:
-                                    send_mouse_click("left")
-                                    last_click_time = mono_now
-                                    last_gesture_text = "Index Pinch -> LEFT CLICK"
-                                    last_gesture_until = now + 0.9
-                                    print(last_gesture_text)
+                            cancel_tap = any(hnd.get("closed_fist") for hnd in intent_hands) or any(
+                                hnd.get("gesture_name") == "REST_IGNORE" for hnd in detected_hands
+                            )
+                            if cancel_tap:
                                 pinch_tap_armed = False
                                 pinch_hand_label = None
                                 pinch_start = None
                                 pinch_release_since = None
                                 pinch_anchor_x = None
                                 pinch_anchor_y = None
+                            else:
+                                if pinch_release_since is None:
+                                    pinch_release_since = mono_now
+                                if (mono_now - pinch_release_since) >= PINCH_RELEASE_SEC:
+                                    if (mono_now - last_click_time) >= 0.20:
+                                        send_mouse_click("left")
+                                        last_click_time = mono_now
+                                        last_gesture_text = "Index Pinch -> LEFT CLICK"
+                                        last_gesture_until = now + 0.9
+                                        print(last_gesture_text)
+                                    pinch_tap_armed = False
+                                    pinch_hand_label = None
+                                    pinch_start = None
+                                    pinch_release_since = None
+                                    pinch_anchor_x = None
+                                    pinch_anchor_y = None
                     else:
                         if pinch_hand is not None and (looking_at_screen or cursor_hand_label is not None) and mono_now >= alttab_cooldown_until:
-                            freeze_cursor = True
-                            pinch_miss_since = None
-                            if pinch_start is None:
-                                pinch_start = mono_now
-                                pinch_hand_label = pinch_hand["handed"]
-                            elif (mono_now - pinch_start) >= PINCH_HOLD_SEC:
-                                pinch_tap_armed = True
-                                pinch_hand_label = pinch_hand["handed"]
-                                pinch_release_since = None
-                                pinch_anchor_x = (pinch_hand["lm"][0].x + pinch_hand["lm"][9].x) * 0.5
-                                pinch_anchor_y = (pinch_hand["lm"][0].y + pinch_hand["lm"][9].y) * 0.5
+                            # Don't arm a brand-new pinch click during a rapid hand sweep (motion blur)
+                            if pinch_start is None and math.hypot(coast_vx_px, coast_vy_px) > 1400.0:
+                                pinch_miss_since = None
+                            else:
+                                freeze_cursor = True
+                                pinch_miss_since = None
+                                if pinch_start is None:
+                                    pinch_start = mono_now
+                                    pinch_hand_label = pinch_hand["handed"]
+                                elif (mono_now - pinch_start) >= PINCH_HOLD_SEC:
+                                    pinch_tap_armed = True
+                                    pinch_hand_label = pinch_hand["handed"]
+                                    pinch_release_since = None
+                                    pinch_anchor_x = (pinch_hand["lm"][0].x + pinch_hand["lm"][9].x) * 0.5
+                                    pinch_anchor_y = (pinch_hand["lm"][0].y + pinch_hand["lm"][9].y) * 0.5
                         else:
-                            pinch_start = None
-                            pinch_miss_since = None
+                            if pinch_start is not None:
+                                if pinch_miss_since is None:
+                                    pinch_miss_since = mono_now
+                                elif (mono_now - pinch_miss_since) >= 0.04:
+                                    pinch_start = None
+                                    pinch_miss_since = None
+                            else:
+                                pinch_miss_since = None
                             if mid_pinch_armed:
                                 if mid_pinch_hand is not None:
                                     mp_px = (mid_pinch_hand["lm"][0].x + mid_pinch_hand["lm"][9].x) * 0.5
                                     mp_py = (mid_pinch_hand["lm"][0].y + mid_pinch_hand["lm"][9].y) * 0.5
                                     mp_held = mono_now - (mid_pinch_start or mono_now)
                                     mp_moved = math.hypot(mp_px - (mid_pinch_anchor_x or mp_px), mp_py - (mid_pinch_anchor_y or mp_py))
-                                    if mp_held > 0.65 or mp_moved >= 0.045:
+                                    if mp_held > 0.65 or mp_moved >= 0.025:
                                         mid_pinch_suppressed[mid_pinch_hand["handed"]] = True
                                         mid_pinch_armed = False
                                         mid_pinch_hand_label = None
@@ -2276,7 +2659,7 @@ def main():
                                     mid_pinch_anchor_y = mp_py
                                 else:
                                     mp_moved = math.hypot(mp_px - (mid_pinch_anchor_x or mp_px), mp_py - (mid_pinch_anchor_y or mp_py))
-                                    if mp_moved >= 0.045:
+                                    if mp_moved >= 0.025:
                                         mid_pinch_suppressed[mid_pinch_hand["handed"]] = True
                                         mid_pinch_start = None
                                         mid_pinch_hand_label = None
@@ -2301,10 +2684,10 @@ def main():
                         if cursor_hand_label is not None:
                             cursor_candidate_label = None
                             for hnd in intent_hands:
-                                if hnd["handed"] == cursor_hand_label and (hnd["pose"] == 1 or (hnd["i_up"] and not hnd["open_palm"])):
+                                if hnd["handed"] == cursor_hand_label and (not hnd["open_palm"]) and (not hnd.get("closed_fist")):
                                     cursor_hand = hnd
                                     break
-                            if cursor_hand is None and len(intent_hands) == 1 and (intent_hands[0]["pose"] == 1 or (intent_hands[0]["i_up"] and not intent_hands[0]["open_palm"])):
+                            if cursor_hand is None and len(intent_hands) == 1 and (not intent_hands[0]["open_palm"]) and (not intent_hands[0].get("closed_fist")):
                                 cursor_hand = intent_hands[0]
                                 cursor_hand_label = cursor_hand["handed"]
                         elif not click_busy:
@@ -2360,6 +2743,11 @@ def main():
                         hand_cursor_px_y = None
                         hand_cursor_filter_x.reset()
                         hand_cursor_filter_y.reset()
+                    elif cursor_hand is None:
+                        hand_cursor_prev_x = None
+                        hand_cursor_prev_y = None
+                        hand_cursor_filter_x.reset()
+                        hand_cursor_filter_y.reset()
                     if (not fist_clutch) and not pinch_dragging and not pinch_tap_armed and not mid_pinch_armed and pinch_start is None and mid_pinch_start is None and looking_at_screen and mono_now >= alttab_cooldown_until:
                         if cursor_hand is not None:
                             if finger_zone is None:
@@ -2388,26 +2776,50 @@ def main():
                                     closing_pinch = (idx_close <= 0.28)
                                 palm_hx = (cursor_hand["lm"][0].x + cursor_hand["lm"][9].x) * 0.5
                                 palm_hy = (cursor_hand["lm"][0].y + cursor_hand["lm"][9].y) * 0.5
-                                raw_hx = 0.25 * palm_hx + 0.75 * cursor_hand["lm"][8].x
-                                raw_hy = 0.25 * palm_hy + 0.75 * cursor_hand["lm"][8].y
+                                raw_hx = cursor_hand["lm"][8].x
+                                raw_hy = cursor_hand["lm"][8].y
                                 sm_hx = hand_cursor_filter_x.filter(raw_hx, dt)
                                 sm_hy = hand_cursor_filter_y.filter(raw_hy, dt)
-                                if (not closing_pinch) and hand_cursor_prev_x is not None and hand_cursor_prev_y is not None:
-                                    dx_n = sm_hx - hand_cursor_prev_x
-                                    dy_n = sm_hy - hand_cursor_prev_y
-                                    dist_n = math.hypot(dx_n, dy_n)
-                                    speed_n = dist_n / max(dt, 1e-3)
-                                    accel_t = min(speed_n / HAND_TRACKPAD_SPEED_REF, 1.0)
-                                    gain = HAND_TRACKPAD_MIN_GAIN + (HAND_TRACKPAD_MAX_GAIN - HAND_TRACKPAD_MIN_GAIN) * (accel_t ** 1.15)
-                                    user32 = ctypes.windll.user32
-                                    sw = max(user32.GetSystemMetrics(0), 1)
-                                    sh = max(user32.GetSystemMetrics(1), 1)
-                                    hand_dx_px = dx_n * sw * gain
-                                    hand_dy_px = dy_n * sh * gain
-                                    coast_vx_px = hand_dx_px / max(dt, 1e-3)
-                                    coast_vy_px = hand_dy_px / max(dt, 1e-3)
-                                hand_cursor_prev_x, hand_cursor_prev_y = sm_hx, sm_hy
-                                tilt_label = "TRACKPAD"
+                                if CURSOR_ABSOLUTE_POS:
+                                    if not closing_pinch:
+                                        norm_x = max(0.0, min(1.0, (sm_hx - CURSOR_ABS_X_MIN) / max(CURSOR_ABS_X_MAX - CURSOR_ABS_X_MIN, 1e-4)))
+                                        norm_y = max(0.0, min(1.0, (sm_hy - CURSOR_ABS_Y_MIN) / max(CURSOR_ABS_Y_MAX - CURSOR_ABS_Y_MIN, 1e-4)))
+                                        sw, sh = get_screen_size()
+                                        abs_cursor_target = (norm_x * (sw - 1), norm_y * (sh - 1))
+                                        if hand_cursor_prev_x is not None and hand_cursor_prev_y is not None:
+                                            dx_n = sm_hx - hand_cursor_prev_x
+                                            dy_n = sm_hy - hand_cursor_prev_y
+                                            if math.hypot(dx_n, dy_n) >= 0.004:
+                                                mid_cur_2d = math.hypot(cursor_hand["lm"][4].x - cursor_hand["lm"][12].x, cursor_hand["lm"][4].y - cursor_hand["lm"][12].y) / p2_cur
+                                                if mid_cur_2d < 0.35:
+                                                    mid_pinch_suppressed[cursor_hand["handed"]] = True
+                                            hand_dx_px = dx_n * sw
+                                            hand_dy_px = dy_n * sh
+                                            inst_vx = hand_dx_px / max(dt, 1e-3)
+                                            inst_vy = hand_dy_px / max(dt, 1e-3)
+                                            coast_vx_px = 0.5 * coast_vx_px + 0.5 * inst_vx
+                                            coast_vy_px = 0.5 * coast_vy_px + 0.5 * inst_vy
+                                    hand_cursor_prev_x, hand_cursor_prev_y = sm_hx, sm_hy
+                                    tilt_label = "DIRECT POS"
+                                else:
+                                    if (not closing_pinch) and hand_cursor_prev_x is not None and hand_cursor_prev_y is not None:
+                                        dx_n = sm_hx - hand_cursor_prev_x
+                                        dy_n = sm_hy - hand_cursor_prev_y
+                                        dist_n = math.hypot(dx_n, dy_n)
+                                        if dist_n >= 0.004:
+                                            mid_cur_2d = math.hypot(cursor_hand["lm"][4].x - cursor_hand["lm"][12].x, cursor_hand["lm"][4].y - cursor_hand["lm"][12].y) / p2_cur
+                                            if mid_cur_2d < 0.35:
+                                                mid_pinch_suppressed[cursor_hand["handed"]] = True
+                                        speed_n = dist_n / max(dt, 1e-3)
+                                        accel_t = min(speed_n / HAND_TRACKPAD_SPEED_REF, 1.0)
+                                        gain = HAND_TRACKPAD_MIN_GAIN + (HAND_TRACKPAD_MAX_GAIN - HAND_TRACKPAD_MIN_GAIN) * (accel_t ** 1.15)
+                                        sw, sh = get_screen_size()
+                                        hand_dx_px = dx_n * sw * gain
+                                        hand_dy_px = dy_n * sh * gain
+                                        coast_vx_px = hand_dx_px / max(dt, 1e-3)
+                                        coast_vy_px = hand_dy_px / max(dt, 1e-3)
+                                    hand_cursor_prev_x, hand_cursor_prev_y = sm_hx, sm_hy
+                                    tilt_label = "TRACKPAD"
 
                             if finger_zone != "CENTER_CURSOR":
                                 freeze_cursor = True
@@ -2601,6 +3013,12 @@ def main():
                             frame, f"[SWIPE] Fingers: {fingers} [{finger_tags}]{mode_hint}", (20, 65),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 255, 255), 2,
                         )
+            elif (not fist_clutch) and (not pinch_dragging) and (not alttab_active) and looking_at_screen and (now - last_hand_seen) <= 0.22 and CURSOR_MOVE_BY_HAND_POS and finger_zone == "CENTER_CURSOR":
+                if math.hypot(coast_vx_px, coast_vy_px) >= 120.0:
+                    coast_vx_px *= 0.82
+                    coast_vy_px *= 0.82
+                    hand_dx_px = coast_vx_px * dt
+                    hand_dy_px = coast_vy_px * dt
             elif (now - last_hand_seen) > HAND_LOSS_GRACE_SEC:
                 freeze_cursor = True
                 alttab_open_start = None
@@ -2671,6 +3089,10 @@ def main():
                 cursor_vy = 0.0
                 cursor_px_x = None
                 cursor_px_y = None
+            elif abs_cursor_target is not None:
+                cursor_vx = 0.0
+                cursor_vy = 0.0
+                cursor_px_x, cursor_px_y = set_cursor_pos(abs_cursor_target[0], abs_cursor_target[1])
             else:
                 c_blend = 1.0 - math.exp(-dt * 28.0)
                 cursor_vx = 0.0 if target_cursor_vx == 0.0 else cursor_vx + (target_cursor_vx - cursor_vx) * c_blend
@@ -2716,6 +3138,7 @@ def main():
                     recorder.stop()
                 else:
                     recorder.start(w, h, fps=20.0)
+                emit_status("RECORDING", "ON" if recorder.active else "OFF")
 
             if recorder.active:
                 ts_wall = f"{time.strftime('%H:%M:%S')}.{int((now % 1.0) * 1000):03d}"
@@ -2813,7 +3236,8 @@ def main():
         hand_executor.shutdown(wait=False)
         face_landmarker.close()
         hand_landmarker.close()
-        cap.release()
+        if "cap" in locals() and cap is not None:
+            cap.release()
         cv2.destroyAllWindows()
 
 

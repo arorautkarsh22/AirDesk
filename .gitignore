@@ -13,6 +13,7 @@ env/
 *.task
 calibration.json
 recordings/
+.ov_cache/
 
 # IDE / OS noise
 .vs/

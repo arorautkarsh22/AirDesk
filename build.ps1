@@ -15,7 +15,14 @@ if (-not $csc) {
 }
 
 Write-Host "Building AirDesk.exe using $csc..."
-& $csc /nologo /target:winexe /optimize+ /out:AirDesk.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll AirDeskApp.cs
+$iconArgs = @()
+if (Test-Path "airdesk.ico") {
+    $iconArgs += "/win32icon:airdesk.ico"
+}
+if (Test-Path "airdesk_icon.png") {
+    $iconArgs += "/resource:airdesk_icon.png"
+}
+& $csc /nologo /target:winexe /optimize+ /out:AirDesk.exe @iconArgs /r:System.Windows.Forms.dll /r:System.Drawing.dll AirDeskApp.cs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
