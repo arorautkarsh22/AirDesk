@@ -51,6 +51,7 @@ pyinstaller \
     --collect-data mediapipe \
     --collect-binaries mediapipe \
     --collect-submodules mediapipe.tasks \
+    --hidden-import airdesk \
     --hidden-import cv2 \
     --hidden-import numpy \
     --hidden-import Quartz \

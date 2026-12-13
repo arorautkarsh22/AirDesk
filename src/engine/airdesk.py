@@ -1558,7 +1558,15 @@ def main():
     )
     parser.add_argument(
         "--control-stdin", action="store_true",
-        help="Read line-delimited commands from stdin (used by the Windows tray app).",
+        help="Read line-delimited commands from stdin (used by the desktop Control Center app).",
+    )
+    parser.add_argument(
+        "--status-stdout", action="store_true",
+        help="Emit structured status lines on stdout (enabled automatically with --control-stdin).",
+    )
+    parser.add_argument(
+        "--engine", action="store_true",
+        help="Internal flag used when frozen app binaries self-invoke the CV engine.",
     )
     parser.add_argument(
         "--gpu", action="store_true",

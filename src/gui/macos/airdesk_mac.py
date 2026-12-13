@@ -409,20 +409,24 @@ class AirDeskMacApp(tk.Tk):
             os.startfile(rec_dir)
 
     def _start_engine(self):
-        script_candidates = [
-            os.path.join(BASE_DIR, "src", "engine", "airdesk.py"),
-            os.path.join(BASE_DIR, "airdesk.py"),
-        ]
-        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-            script_candidates.insert(0, os.path.join(sys._MEIPASS, "airdesk.py"))
-        script = next((p for p in script_candidates if os.path.exists(p)), None)
-        if script is None:
-            self._log("ERROR: airdesk.py not found.\n")
-            return
-        cmd = [sys.executable, "-u", script, "--background", "--control-stdin", "--status-stdout"]
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--engine", "--background", "--control-stdin"]
+        else:
+            script_candidates = [
+                os.path.join(BASE_DIR, "src", "engine", "airdesk.py"),
+                os.path.join(BASE_DIR, "airdesk.py"),
+            ]
+            script = next((p for p in script_candidates if os.path.exists(p)), None)
+            if script is None:
+                self._log("ERROR: airdesk.py not found.\n")
+                return
+            cmd = [sys.executable, "-u", script, "--background", "--control-stdin"]
         self._proc = subprocess.Popen(
             cmd,
             cwd=BASE_DIR,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -531,5 +535,36 @@ class AirDeskMacApp(tk.Tk):
         self.destroy()
 
 
+def _acquire_gui_lock():
+    """Prevent multiple simultaneous GUI instances on macOS/Linux."""
+    if sys.platform == "win32":
+        return True
+    try:
+        import fcntl
+        lock_file = open("/tmp/airdesk_mac_gui.lock", "w")
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Keep reference alive for process lifetime
+        globals()["_AIRDESK_GUI_LOCK_FH"] = lock_file
+        return True
+    except OSError:
+        return False
+
+
+def _run_bundled_engine():
+    """Dispatch frozen --engine subprocess straight into airdesk.main()."""
+    if hasattr(sys, "_MEIPASS") and sys._MEIPASS not in sys.path:
+        sys.path.insert(0, sys._MEIPASS)
+    engine_dir = os.path.join(BASE_DIR, "src", "engine")
+    if os.path.isdir(engine_dir) and engine_dir not in sys.path:
+        sys.path.insert(0, engine_dir)
+    import airdesk
+    airdesk.main()
+
+
 if __name__ == "__main__":
-    AirDeskMacApp().mainloop()
+    import multiprocessing
+    multiprocessing.freeze_support()
+    if "--engine" in sys.argv:
+        _run_bundled_engine()
+    elif _acquire_gui_lock():
+        AirDeskMacApp().mainloop()
