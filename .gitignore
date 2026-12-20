@@ -14,12 +14,10 @@ env/
 *.spec
 dist/
 build/
-.venv-mac/
-assets/AirDesk.icns
 assets/airdesk logo.png
-AirDesk.command
 models/
 _scratch/
+docs/INTERVIEW_GUIDE.txt
 calibration.json
 recordings/
 .ov_cache/

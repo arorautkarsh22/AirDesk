@@ -1,6 +1,0 @@
-opencv-python>=4.8.0
-mediapipe>=0.10.14
-numpy>=1.24.0
-pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
-pynput>=1.7.6; sys_platform == "darwin"
-Pillow>=10.0.0

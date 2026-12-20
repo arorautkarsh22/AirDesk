@@ -1,20 +1,18 @@
 # AirDesk — Hands-Free Eye Gaze & Gesture Controller
 
-A lightweight, low-latency **Windows & macOS** desktop utility for **eye-gaze vertical scrolling**, **direct index-finger cursor control**, **pinch left/right clicking & 1:1 drag**, a **closed-fist clutch** for hand repositioning, **side-zone Volume/Brightness control**, and an **open-palm `Alt+Tab` / `Cmd+Tab` dial** — bundled with a monochrome obsidian **Control Center GUI** (`AirDesk.exe` on Windows, `AirDesk.app` on macOS).
+A lightweight, low-latency **Windows** desktop utility for **eye-gaze vertical scrolling**, **direct index-finger cursor control**, **pinch left/right clicking & 1:1 drag**, a **closed-fist clutch** for hand repositioning, **side-zone Volume/Brightness control**, and an **open-palm `Alt+Tab` dial** — bundled with a monochrome obsidian **WinForms Control Center GUI & System Tray app** (`AirDesk.exe`).
 
-All computer-vision inference runs **100% locally** using MediaPipe Tasks (`FaceLandmarker` & `HandLandmarker`) and OpenCV, with native OS input injection (`ctypes` Win32 on Windows, `Quartz` CGEvent on macOS).
+All computer-vision inference runs **100% locally** using MediaPipe Tasks (`FaceLandmarker` & `HandLandmarker`) and OpenCV, with native Win32 `ctypes` mouse/keyboard injection and global hotkeys.
 
 ---
 
-## Downloads (Packaged Executables)
+## Downloads (Packaged Executable)
 
 | Platform | Package | Download Link | Build Artifact Fallback |
 | --- | --- | --- | --- |
 | **Windows 10/11 (64-bit)** | `AirDesk-Windows.zip` (`AirDesk.exe` + bundled engine, no Python required) | [Download Latest Windows Package](https://github.com/arorautkarsh22/AirDesk/releases/latest/download/AirDesk-Windows.zip) | [GitHub Actions Builds](https://github.com/arorautkarsh22/AirDesk/actions/workflows/build-releases.yml) |
-| **macOS 12+** | `AirDesk-macOS.zip` (`AirDesk.app` standalone bundle) | [Download Latest macOS Package](https://github.com/arorautkarsh22/AirDesk/releases/latest/download/AirDesk-macOS.zip) | [GitHub Actions Builds](https://github.com/arorautkarsh22/AirDesk/actions/workflows/build-releases.yml) |
 
 > **All Releases:** [github.com/arorautkarsh22/AirDesk/releases](https://github.com/arorautkarsh22/AirDesk/releases)
-> *(If no tagged release exists yet, run **Actions → Build AirDesk Packages → Run workflow** to generate both zips automatically.)*
 
 ---
 
@@ -26,12 +24,11 @@ All computer-vision inference runs **100% locally** using MediaPipe Tasks (`Face
 4. [Local Action & Video Logging](#local-action--video-logging)
 5. [Hardware Requirements](#hardware-requirements)
 6. [Installation & Setup (Windows)](#installation--setup-windows)
-7. [Installation & Setup (macOS)](#installation--setup-macos)
-8. [Building Standalone Packages](#building-standalone-packages)
-9. [Usage](#usage)
-10. [Hardware Performance](#hardware-performance)
-11. [Calibration & Troubleshooting](#calibration--troubleshooting)
-12. [Privacy & Security](#privacy--security)
+7. [Building the Standalone Package](#building-the-standalone-package)
+8. [Usage](#usage)
+9. [Hardware Performance](#hardware-performance)
+10. [Calibration & Troubleshooting](#calibration--troubleshooting)
+11. [Privacy & Security](#privacy--security)
 
 ---
 
@@ -43,15 +40,15 @@ All computer-vision inference runs **100% locally** using MediaPipe Tasks (`Face
   - **Strict pipeline gating:** Turning **Reading Mode OFF** skips preprocessing and `FaceLandmarker` inference completely to save CPU/RAM.
 - **Direct Index-Finger Cursor (`Air Gestures`)**
   - Point 1 index finger to map cursor position directly inside a comfortable active box (`OneEuroFilter` smoothed across hand angles).
-  - Turning **Air Gestures OFF** skips preprocessing and `HandLandmarker` inference completely and resets any active drag or switcher state.
+  - Turning **Air Gestures OFF** skips preprocessing and `HandLandmarker` inference completely and resets any active drag or `Alt+Tab` state.
 - **Closed-Fist Clutch (`FIST_CLUTCH`)** — Close your fist to freeze the cursor and reposition your hand safely.
 - **Pinch Clicking & 1:1 Drag** — Thumb+Index tap (`Left Click`), hold & move (`1:1 Drag`), Thumb+Middle pinch (`Right Click`).
-- **Side-Zone Volume & Brightness** — Left edge = Volume; Right edge = Brightness *(WMI on Windows; optional `brightness` CLI on macOS)*.
-- **5-Finger Open-Palm Switcher** — Rotate open palm to cycle `Alt+Tab` (Windows) / `Cmd+Tab` (macOS).
-- **Monochrome Obsidian Control Center UI**
+- **Side-Zone Volume & Brightness** — Left edge = Volume; Right edge = Screen Brightness (via Windows WMI).
+- **5-Finger Open-Palm `Alt+Tab` Dial** — Rotate open palm to cycle open windows; close or lower hand to switch.
+- **Monochrome Obsidian Control Center UI (`AirDesk.exe`)**
   - **Overview:** Live eye gaze gauge, hand gesture status, top-bar **`Reading: ON/OFF`** & **`Gestures: ON/OFF`** toggles, and a plain-English **Calibration** box with hover tooltips.
   - **Usage Guide:** Articulated animated 2D hands showing how each gesture works (animates **only** while viewing the tab).
-  - **Settings:** Local log recording toggle + `Open Folder`, Camera Release / Multi-App Camera shortcut, Invert Scroll, Deadzone controls, Startup toggle, and Restart Engine.
+  - **Settings:** Local log recording toggle + `Open Folder`, Camera Release / Windows 11 Multi-App Camera shortcut, Invert Scroll, Deadzone controls, Startup toggle, and Restart Engine.
   - **Console:** Color-coded live engine log (`stdout + stderr`) with command input.
   - **Resources (On-Demand):** CPU %, RAM usage, Engine PID, thread count, and uptime — sampled **only** while the **Resources** section is open.
 - **Local Action & Video Recording (`SessionRecorder`)** — Saves `events.jsonl` and `session.avi` strictly locally in `recordings/`. Never uploaded to the cloud.
@@ -69,7 +66,7 @@ All computer-vision inference runs **100% locally** using MediaPipe Tasks (`Face
 | **Index Pinch Hold / Move** | **Left Click & Drag** | 1:1 dragging while pinched |
 | **Middle Pinch (`Thumb + Middle`)** | **Right Click** | Hold briefly with steady palm & index raised |
 | **1 Finger in Left / Right Edge** | **Volume / Brightness** | Left = Volume; Right = Brightness |
-| **5-Finger Open Palm + Rotate** | **`Alt+Tab` / `Cmd+Tab`** | Rotate palm to step through apps; close/lower to switch |
+| **5-Finger Open Palm + Rotate** | **`Alt+Tab` Switcher** | Rotate palm to step through apps; close/lower to switch |
 
 ### Global Hotkeys
 
@@ -86,33 +83,27 @@ All computer-vision inference runs **100% locally** using MediaPipe Tasks (`Face
 
 ```text
 Auto-Scroller/
-├── README.md                              # Project guide & packaged download links
+├── README.md                              # Project guide & packaged download link
 ├── .gitignore
 ├── .github/
 │   └── workflows/
-│       └── build-releases.yml             # Automated Windows & macOS release builds
+│       └── build-releases.yml             # Automated Windows release build workflow
 ├── src/
 │   ├── engine/
-│   │   ├── airdesk.py                     # Core cross-platform CV engine
+│   │   ├── airdesk.py                     # Core CV engine (MediaPipe, OpenCV, Win32 ctypes)
 │   │   └── openvino_vision.py             # Optional OpenVINO iGPU vision backend
 │   └── gui/
-│       ├── windows/
-│       │   └── AirDeskApp.cs              # .NET WinForms Control Center GUI & tray app
-│       └── macos/
-│           └── airdesk_mac.py             # Tkinter macOS Control Center GUI
+│       └── windows/
+│           └── AirDeskApp.cs              # .NET WinForms Control Center GUI & tray app
 ├── assets/
 │   ├── airdesk.ico                        # Multi-size Windows emblem icon
 │   └── airdesk_icon.png                   # Embedded 128×128 PNG emblem
 ├── scripts/
-│   ├── windows/
-│   │   ├── build.ps1                      # Compiles AirDesk.exe -> repo root
-│   │   └── build_package.ps1              # Bundles dist/AirDesk-Windows.zip
-│   └── macos/
-│       ├── build_mac.sh                   # Creates .venv-mac, AirDesk.icns & AirDesk.command
-│       └── build_package.sh               # Bundles dist/AirDesk.app & AirDesk-macOS.zip
+│   └── windows/
+│       ├── build.ps1                      # Compiles AirDesk.exe -> repo root
+│       └── build_package.ps1              # Bundles dist/AirDesk-Windows.zip
 ├── requirements/
-│   ├── windows.txt                        # Windows Python dependencies
-│   └── macos.txt                          # macOS Python dependencies (adds Quartz & pynput)
+│   └── windows.txt                        # Windows Python dependencies
 ├── docs/
 │   └── ARCHITECTURE.md                    # Detailed technical architecture walkthrough
 ├── models/                                # Local-only .task models (auto-downloaded, git-ignored)
@@ -136,10 +127,10 @@ When enabled (**Settings → Local Log Recording** or `r` in preview), each sess
 
 | Component | Minimum | Recommended |
 | --- | --- | --- |
-| **OS** | Windows 10 (64-bit) or macOS 12+ | Windows 11 / macOS 13+ |
-| **CPU** | 4-core CPU | Modern 4C/8T+ or Apple Silicon (M1+) |
+| **OS** | Windows 10 (64-bit) | Windows 11 (64-bit) |
+| **CPU** | 4-core CPU | Modern 4C/8T+ Intel/AMD CPU |
 | **RAM** | 4 GB (~600 MB free) | 8 GB+ |
-| **Webcam** | `640×480` @ `15–30 FPS` | `720p+` @ `30 FPS` |
+| **Webcam** | `640×480` @ `15–30 FPS` | `720p+` @ `30 FPS` (`CAP_MSMF`) |
 | **Storage** | ~250 MB free (+ ~11.5 MB models) | ~500 MB+ free |
 
 ---
@@ -166,42 +157,14 @@ On first launch, `face_landmarker.task` and `hand_landmarker.task` download auto
 
 ---
 
-## Installation & Setup (macOS)
-
-```bash
-git clone https://github.com/arorautkarsh22/AirDesk.git
-cd AirDesk
-
-chmod +x scripts/macos/build_mac.sh
-./scripts/macos/build_mac.sh
-
-# Launch Control Center (or double-click AirDesk.command in Finder)
-./AirDesk.command
-```
-
-**Required macOS Permissions** (`System Settings → Privacy & Security`):
-1. **Camera** — Allow Terminal / Python (or `AirDesk.app`).
-2. **Accessibility** — Allow Terminal / Python (or `AirDesk.app`) for cursor control, clicks, scrolling, and `Cmd+Tab`.
-
-*Optional screen brightness control on macOS:* `brew install brightness`
-
----
-
-## Building Standalone Packages
+## Building the Standalone Package
 
 - **Windows (`dist/AirDesk-Windows.zip`):**
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\windows\build_package.ps1
   ```
-  Bundles `AirDesk.exe` + PyInstaller `airdesk_engine.exe` + icons + `models/` so users don't need Python installed.
-
-- **macOS (`dist/AirDesk.app` & `dist/AirDesk-macOS.zip`):** *(must run on macOS)*
-  ```bash
-  chmod +x scripts/macos/build_package.sh
-  ./scripts/macos/build_package.sh
-  ```
-
-- **Automated CI Releases:** Pushing a version tag (e.g., `git tag v1.0.0 && git push --tags`) triggers [`.github/workflows/build-releases.yml`](.github/workflows/build-releases.yml) to build both Windows and macOS zips automatically.
+  Bundles `AirDesk.exe` + PyInstaller `airdesk_engine.exe` + icons + `models/` so end users don't need Python installed.
+- **Automated CI Releases:** Pushing a version tag (e.g., `git tag v1.0.3 && git push --tags`) triggers [`.github/workflows/build-releases.yml`](.github/workflows/build-releases.yml) to build and publish `AirDesk-Windows.zip` to GitHub Releases.
 
 ---
 
@@ -211,7 +174,7 @@ chmod +x scripts/macos/build_mac.sh
 - **`Gestures: ON/OFF`** (top bar): Enables/disables hand gestures (stops hand tracking completely when OFF).
 - **`Calibration`** card (Overview): `Auto-Calibrate Gaze`, `Set Center Gaze`, `Set Top Edge`, `Set Bottom Edge`, `More Sensitive (DZ -)`, `Less Sensitive (DZ +)`, `Camera Preview`, and `Reset Hand Tracking` (hover any button for a quick tip).
 - **`Usage Guide`**: Articulated hand animations explaining every gesture.
-- **`Settings`**: Local recording toggle + `Open Folder`, camera release for video calls, scroll invert, startup toggle, restart engine.
+- **`Settings`**: Local recording toggle + `Open Folder`, camera release for video calls, Windows 11 Multi-App Camera shortcut, scroll invert, startup toggle, restart engine.
 - **`Resources`**: On-demand CPU, RAM, PID, threads, and uptime (sampled only while open).
 
 ---

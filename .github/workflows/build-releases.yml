@@ -1,4 +1,4 @@
-name: Build AirDesk Packages
+name: Build AirDesk Windows Release
 
 on:
   workflow_dispatch:
@@ -28,49 +28,17 @@ jobs:
           name: AirDesk-Windows
           path: dist/AirDesk-Windows.zip
 
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build macOS package
-        run: |
-          chmod +x scripts/macos/build_package.sh
-          ./scripts/macos/build_package.sh
-      - name: Smoke-test macOS bundle (no fork-bomb)
-        run: |
-          set -e
-          dist/AirDesk.app/Contents/MacOS/AirDesk --engine --help > /dev/null
-          dist/AirDesk.app/Contents/MacOS/AirDesk &
-          APP_PID=$!
-          sleep 5
-          COUNT=$(pgrep -f "AirDesk.app/Contents/MacOS/AirDesk" | wc -l | tr -d ' ')
-          echo "Running AirDesk macOS process count: $COUNT"
-          kill -9 "$APP_PID" 2>/dev/null || true
-          pkill -9 -f "AirDesk.app/Contents/MacOS/AirDesk" 2>/dev/null || true
-          if [ "$COUNT" -gt 2 ]; then
-            echo "ERROR: Too many AirDesk processes spawned ($COUNT > 2)!"
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AirDesk-macOS
-          path: dist/AirDesk-macOS.zip
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos]
+    needs: [build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Create GitHub Release with Windows & macOS packages
+      - name: Create GitHub Release with Windows package
         uses: softprops/action-gh-release@v2
         with:
           files: |
             artifacts/AirDesk-Windows/AirDesk-Windows.zip
-            artifacts/AirDesk-macOS/AirDesk-macOS.zip
           generate_release_notes: true

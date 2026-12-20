@@ -2,29 +2,15 @@ import argparse
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
+from ctypes import wintypes
 import json
 import math
 import os
 import queue
-import subprocess
 import sys
 import threading
 import time
 import urllib.request
-
-IS_WINDOWS = sys.platform == "win32"
-IS_MACOS = sys.platform == "darwin"
-
-if IS_WINDOWS:
-    from ctypes import wintypes
-
-if IS_MACOS:
-    try:
-        import Quartz
-    except ImportError:
-        Quartz = None
-else:
-    Quartz = None
 
 import cv2
 import mediapipe as mp
@@ -236,14 +222,6 @@ AUTO_RECORD_SESSION = True                # Automatically record timestamped log
 
 def set_background_process_priority():
     """Lower process priority so foreground apps stay responsive while this runs in background."""
-    if IS_MACOS:
-        try:
-            os.nice(5)
-        except OSError:
-            pass
-        return
-    if not IS_WINDOWS:
-        return
     kernel32 = ctypes.windll.kernel32
     PROCESS_SET_INFORMATION = 0x0200
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -279,27 +257,17 @@ def ensure_model(filename, url):
 
 
 def open_camera(camera_index=0):
-    """Open webcam using native OS backend (MSMF/DSHOW on Windows, AVFoundation on macOS)."""
-    if IS_MACOS:
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_AVFOUNDATION)
-        if not cap.isOpened():
-            if cap is not None:
-                cap.release()
-            cap = cv2.VideoCapture(camera_index)
-    elif IS_WINDOWS:
-        cap = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
-        if not cap.isOpened():
-            if "cap" in locals() and cap is not None:
-                cap.release()
-            cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
-        if not cap.isOpened():
-            if "cap" in locals() and cap is not None:
-                cap.release()
-            cap = cv2.VideoCapture(camera_index)
-    else:
+    """Open webcam preferring Media Foundation (true 30 FPS) with DirectShow fallback."""
+    cap = cv2.VideoCapture(camera_index, cv2.CAP_MSMF)
+    if not cap.isOpened():
+        if "cap" in locals() and cap is not None:
+            cap.release()
+        cap = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        if "cap" in locals() and cap is not None:
+            cap.release()
         cap = cv2.VideoCapture(camera_index)
-    if IS_WINDOWS:
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     if int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0) != 640:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     if int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0) != 480:
@@ -525,13 +493,12 @@ def reset_scroll_bounds(state):
 
 
 class GlobalHotkeyListener:
-    """Global hotkey listener (Win32 RegisterHotKey on Windows, pynput optional on macOS)."""
+    """Zero-polling Win32 RegisterHotKey listener running on a background thread."""
 
     def __init__(self, command_queue):
         self.command_queue = command_queue
         self._ready = threading.Event()
         self._thread_id = None
-        self._mac_listener = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
@@ -539,220 +506,106 @@ class GlobalHotkeyListener:
         self._ready.wait(timeout=1.0)
 
     def stop(self):
-        if IS_WINDOWS and self._thread_id is not None:
+        if self._thread_id is not None:
             ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
             self._thread.join(timeout=1.0)
-        elif self._mac_listener is not None:
-            try:
-                self._mac_listener.stop()
-            except Exception:
-                pass
 
     def _run(self):
-        if IS_WINDOWS:
-            user32 = ctypes.windll.user32
-            self._thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
-            registered = []
-            mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
+        user32 = ctypes.windll.user32
+        self._thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
+        registered = []
+        mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
 
-            for hk_id, (vk, _) in GLOBAL_HOTKEYS.items():
-                if user32.RegisterHotKey(None, hk_id, mods, vk):
-                    registered.append(hk_id)
+        for hk_id, (vk, _) in GLOBAL_HOTKEYS.items():
+            if user32.RegisterHotKey(None, hk_id, mods, vk):
+                registered.append(hk_id)
 
-            self._ready.set()
-            msg = wintypes.MSG()
-            try:
-                while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                    if msg.message == WM_HOTKEY:
-                        entry = GLOBAL_HOTKEYS.get(msg.wParam)
-                        if entry is not None:
-                            self.command_queue.put(entry[1])
-            finally:
-                for hk_id in registered:
-                    user32.UnregisterHotKey(None, hk_id)
-            return
-
-        if IS_MACOS:
-            try:
-                from pynput import keyboard as pynput_kb
-                mapping = {
-                    "<ctrl>+<alt>+a": lambda: self.command_queue.put("auto_calibrate"),
-                    "<ctrl>+<alt>+c": lambda: self.command_queue.put("calibrate_center"),
-                    "<ctrl>+<alt>+t": lambda: self.command_queue.put("calibrate_top"),
-                    "<ctrl>+<alt>+b": lambda: self.command_queue.put("calibrate_bottom"),
-                    "<ctrl>+<alt>+p": lambda: self.command_queue.put("toggle_pause"),
-                    "<ctrl>+<alt>+v": lambda: self.command_queue.put("toggle_preview"),
-                    "<ctrl>+<alt>+r": lambda: self.command_queue.put("toggle_record"),
-                    "<ctrl>+<alt>+q": lambda: self.command_queue.put("quit"),
-                }
-                self._mac_listener = pynput_kb.GlobalHotKeys(mapping)
-                self._mac_listener.start()
-            except Exception as exc:
-                print(f"macOS global hotkeys unavailable (install pynput & grant Accessibility): {exc}")
         self._ready.set()
-
-
-MAC_KEYCODE_MAP = {
-    "alt": 55,    # Left Command (for Cmd+Tab switcher on macOS)
-    "ctrl": 59,   # Left Control
-    "shift": 56,  # Left Shift
-    "tab": 48,
-    "win": 55,    # Command
-    "left": 123,
-    "right": 124,
-}
+        msg = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY:
+                    entry = GLOBAL_HOTKEYS.get(msg.wParam)
+                    if entry is not None:
+                        self.command_queue.put(entry[1])
+        finally:
+            for hk_id in registered:
+                user32.UnregisterHotKey(None, hk_id)
 
 
 def get_screen_size():
-    """Return primary screen (width, height) in logical/physical OS coordinates."""
-    if IS_WINDOWS:
-        user32 = ctypes.windll.user32
-        return max(user32.GetSystemMetrics(0), 1), max(user32.GetSystemMetrics(1), 1)
-    if IS_MACOS and Quartz is not None:
-        bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
-        return max(int(bounds.size.width), 1), max(int(bounds.size.height), 1)
-    return 1440, 900
-
-
-def _mac_adjust_volume(delta_pct):
-    def _worker():
-        try:
-            script = (
-                f"set v to output volume of (get volume settings)\n"
-                f"set v to v + ({delta_pct})\n"
-                f"if v > 100 then set v to 100\n"
-                f"if v < 0 then set v to 0\n"
-                f"set volume output volume v"
-            )
-            subprocess.run(["osascript", "-e", script], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
-    threading.Thread(target=_worker, daemon=True).start()
+    """Return primary screen (width, height) in physical pixels."""
+    user32 = ctypes.windll.user32
+    return max(user32.GetSystemMetrics(0), 1), max(user32.GetSystemMetrics(1), 1)
 
 
 def send_scroll(wheel_delta):
-    """Send a non-blocking vertical scroll event (Win32 mouse_event or macOS CGEvent)."""
-    if IS_WINDOWS:
-        ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_long(wheel_delta), 0)
-    elif IS_MACOS and Quartz is not None:
-        px_delta = int(round(wheel_delta / 12.0))
-        if px_delta != 0:
-            ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, px_delta)
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+    """Send a non-blocking Windows vertical wheel event."""
+    ctypes.windll.user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_long(wheel_delta), 0)
 
 
 def get_cursor_pos():
-    """Return current cursor position (x, y), or None if unavailable."""
-    if IS_WINDOWS:
-        pt = wintypes.POINT()
-        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
-            return float(pt.x), float(pt.y)
-        return None
-    if IS_MACOS and Quartz is not None:
-        loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
-        return float(loc.x), float(loc.y)
+    """Return current Windows cursor position (x, y) in physical pixels, or None if unavailable."""
+    pt = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return float(pt.x), float(pt.y)
     return None
 
 
 def set_cursor_pos(x, y):
-    """Move mouse cursor to (x, y) using native OS event APIs."""
-    if IS_WINDOWS:
-        user32 = ctypes.windll.user32
-        vx = user32.GetSystemMetrics(76)        # SM_XVIRTUALSCREEN
-        vy = user32.GetSystemMetrics(77)        # SM_YVIRTUALSCREEN
-        vw = max(user32.GetSystemMetrics(78), 1)  # SM_CXVIRTUALSCREEN
-        vh = max(user32.GetSystemMetrics(79), 1)  # SM_CYVIRTUALSCREEN
-        fx = max(float(vx), min(float(vx + vw - 1), float(x)))
-        fy = max(float(vy), min(float(vy + vh - 1), float(y)))
-        norm_x = int(round((fx - vx) * 65535.0 / max(vw - 1, 1)))
-        norm_y = int(round((fy - vy) * 65535.0 / max(vh - 1, 1)))
-        user32.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, norm_x, norm_y, 0, 0)
-        return fx, fy
-    if IS_MACOS and Quartz is not None:
-        sw, sh = get_screen_size()
-        fx = max(0.0, min(float(sw - 1), float(x)))
-        fy = max(0.0, min(float(sh - 1), float(y)))
-        ev = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (fx, fy), Quartz.kCGMouseButtonLeft)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
-        return fx, fy
-    return float(x), float(y)
+    """Move Windows mouse cursor with real move events and sub-pixel float clamping."""
+    user32 = ctypes.windll.user32
+    vx = user32.GetSystemMetrics(76)        # SM_XVIRTUALSCREEN
+    vy = user32.GetSystemMetrics(77)        # SM_YVIRTUALSCREEN
+    vw = max(user32.GetSystemMetrics(78), 1)  # SM_CXVIRTUALSCREEN
+    vh = max(user32.GetSystemMetrics(79), 1)  # SM_CYVIRTUALSCREEN
+    fx = max(float(vx), min(float(vx + vw - 1), float(x)))
+    fy = max(float(vy), min(float(vy + vh - 1), float(y)))
+    norm_x = int(round((fx - vx) * 65535.0 / max(vw - 1, 1)))
+    norm_y = int(round((fy - vy) * 65535.0 / max(vh - 1, 1)))
+    user32.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, norm_x, norm_y, 0, 0)
+    return fx, fy
 
 
 def send_mouse_click(button):
-    """Send a left or right mouse click at the current cursor position."""
-    if IS_WINDOWS:
-        user32 = ctypes.windll.user32
-        down_flag, up_flag = (
-            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
-            if button == "left"
-            else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
-        )
-        user32.mouse_event(down_flag, 0, 0, 0, 0)
-        time.sleep(0.015)
-        user32.mouse_event(up_flag, 0, 0, 0, 0)
-    elif IS_MACOS and Quartz is not None:
-        pos = get_cursor_pos() or (0.0, 0.0)
-        if button == "left":
-            down_t, up_t, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
-        else:
-            down_t, up_t, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, down_t, pos, btn))
-        time.sleep(0.015)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, up_t, pos, btn))
+    """Send a Windows left or right mouse click at the current cursor position."""
+    user32 = ctypes.windll.user32
+    down_flag, up_flag = (
+        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        if button == "left"
+        else (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+    )
+    user32.mouse_event(down_flag, 0, 0, 0, 0)
+    time.sleep(0.015)
+    user32.mouse_event(up_flag, 0, 0, 0, 0)
 
 
 def mouse_left_down():
-    """Press and hold the left mouse button."""
-    if IS_WINDOWS:
-        ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    elif IS_MACOS and Quartz is not None:
-        pos = get_cursor_pos() or (0.0, 0.0)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, pos, Quartz.kCGMouseButtonLeft))
+    """Press and hold the Windows left mouse button."""
+    ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
 
 
 def mouse_left_up():
-    """Release the left mouse button."""
-    if IS_WINDOWS:
-        ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    elif IS_MACOS and Quartz is not None:
-        pos = get_cursor_pos() or (0.0, 0.0)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, pos, Quartz.kCGMouseButtonLeft))
+    """Release the Windows left mouse button."""
+    ctypes.windll.user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
 def key_down(key):
-    """Press and hold a single virtual key."""
-    if IS_WINDOWS:
-        user32 = ctypes.windll.user32
-        vk = VK_MAP[key]
-        scan = user32.MapVirtualKeyW(vk, 0)
-        flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
-        user32.keybd_event(vk, scan, flags, 0)
-    elif IS_MACOS:
-        if key == "vol_up":
-            _mac_adjust_volume(6)
-            return
-        if key == "vol_down":
-            _mac_adjust_volume(-6)
-            return
-        if Quartz is not None and key in MAC_KEYCODE_MAP:
-            ev = Quartz.CGEventCreateKeyboardEvent(None, MAC_KEYCODE_MAP[key], True)
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+    """Press and hold a single Windows virtual key."""
+    user32 = ctypes.windll.user32
+    vk = VK_MAP[key]
+    scan = user32.MapVirtualKeyW(vk, 0)
+    flags = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+    user32.keybd_event(vk, scan, flags, 0)
 
 
 def key_up(key):
-    """Release a single virtual key."""
-    if IS_WINDOWS:
-        user32 = ctypes.windll.user32
-        vk = VK_MAP[key]
-        scan = user32.MapVirtualKeyW(vk, 0)
-        flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
-        user32.keybd_event(vk, scan, flags, 0)
-    elif IS_MACOS:
-        if key in ("vol_up", "vol_down"):
-            return
-        if Quartz is not None and key in MAC_KEYCODE_MAP:
-            ev = Quartz.CGEventCreateKeyboardEvent(None, MAC_KEYCODE_MAP[key], False)
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+    """Release a single Windows virtual key."""
+    user32 = ctypes.windll.user32
+    vk = VK_MAP[key]
+    scan = user32.MapVirtualKeyW(vk, 0)
+    flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+    user32.keybd_event(vk, scan, flags, 0)
 
 
 def tap_key(key, hold_sec=0.015):
@@ -806,17 +659,6 @@ class BrightnessController:
         return new_val
 
     def _read_initial_sync(self):
-        if IS_MACOS:
-            try:
-                out = subprocess.check_output(["brightness", "-l"], text=True, stderr=subprocess.DEVNULL)
-                for line in out.splitlines():
-                    if "brightness " in line:
-                        return int(round(float(line.split("brightness ")[-1].strip()) * 100))
-            except Exception:
-                return None
-            return None
-        if not IS_WINDOWS:
-            return None
         try:
             import pythoncom
             import win32com.client
@@ -835,32 +677,6 @@ class BrightnessController:
             pythoncom.CoUninitialize()
 
     def _run(self):
-        if IS_MACOS:
-            while not self._stop:
-                self._event.wait(timeout=0.5)
-                self._event.clear()
-                if self._stop:
-                    break
-                with self._lock:
-                    val = self._target
-                    self._target = None
-                if val is not None:
-                    try:
-                        subprocess.run(
-                            ["brightness", f"{max(0.0, min(1.0, val / 100.0)):.2f}"],
-                            check=False,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                    except FileNotFoundError:
-                        self._supported = False
-                        return
-                    except Exception:
-                        pass
-            return
-        if not IS_WINDOWS:
-            self._supported = False
-            return
         try:
             import pythoncom
             import win32com.client
@@ -1558,15 +1374,7 @@ def main():
     )
     parser.add_argument(
         "--control-stdin", action="store_true",
-        help="Read line-delimited commands from stdin (used by the desktop Control Center app).",
-    )
-    parser.add_argument(
-        "--status-stdout", action="store_true",
-        help="Emit structured status lines on stdout (enabled automatically with --control-stdin).",
-    )
-    parser.add_argument(
-        "--engine", action="store_true",
-        help="Internal flag used when frozen app binaries self-invoke the CV engine.",
+        help="Read line-delimited commands from stdin (used by the Windows tray app).",
     )
     parser.add_argument(
         "--gpu", action="store_true",
@@ -1576,8 +1384,7 @@ def main():
 
     # Keep OpenCV single-threaded, DPI-aware cursor coords, and below-normal OS priority
     cv2.setNumThreads(1)
-    if IS_WINDOWS:
-        ctypes.windll.user32.SetProcessDPIAware()
+    ctypes.windll.user32.SetProcessDPIAware()
     set_background_process_priority()
 
     face_model_path = ensure_model("face_landmarker.task", FACE_MODEL_URL)
